@@ -262,6 +262,24 @@ button{
   font-weight: 700;
 }
 
+.auth-cta:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.auth-error {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  background: #fdecee;
+  color: #b42318;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
 .auth-cta:focus-visible,
 .auth-ghost:focus-visible,
 .auth-tabs button:focus-visible,
@@ -1055,12 +1073,13 @@ button{
   font-size: 0.88rem;
 }
 
-/* Folders: a coloured back panel with a tab, white pages peeking out (one per
-   stack, up to three), and a front pocket carrying the name and count.
-   Colours are deep enough for white text (>= 3.3:1 at this size). */
+/* Folders: a back panel with a tab, white pages peeking out (one per stack, up
+   to three), and a front pocket carrying the name and count. They use the same
+   soft pastels as the stack covers, with navy ink text, so they sit quietly next
+   to the stacks. The back panel is a shade deeper than the pocket for depth. */
 .library-folder {
-  --folder: #e5355d;
-  --folder-soft: color-mix(in srgb, var(--folder) 58%, white);
+  --folder: #c5e4f8;
+  --folder-soft: color-mix(in oklab, var(--folder) 86%, #16122b);
   --tab: 0.95rem;
   --radius: 1.45rem;
   position: relative;
@@ -1071,23 +1090,24 @@ button{
   border: 0;
   background: none;
   text-align: left;
-  color: #fff;
+  color: #16122b;
   container-type: inline-size;
   isolation: isolate;
-  filter: drop-shadow(0 14px 18px color-mix(in srgb, var(--folder) 32%, transparent));
+  filter: drop-shadow(0 12px 18px rgba(22, 18, 43, 0.12));
 }
 
-.library-folder-rose { --folder: #e5355d; }
-.library-folder-violet { --folder: #a33fd4; }
-.library-folder-orange { --folder: #d45f00; }
-.library-folder-blue { --folder: #2b6fe0; }
-.library-folder-green { --folder: #17915a; }
+/* Notable's palette (see @theme in this file) */
+.library-folder-sky { --folder: #c5e4f8; }
+.library-folder-mint { --folder: #c8f0e4; }
+.library-folder-peach { --folder: #ffd4c8; }
+.library-folder-lemon { --folder: #ffe9a8; }
+.library-folder-lilac { --folder: #e2d8f6; }
 
 .library-folder-back {
   position: absolute;
   inset: var(--tab) 0 0 0;
   border-radius: 0 var(--radius) var(--radius) var(--radius);
-  background: linear-gradient(180deg, var(--folder-soft) 0%, var(--folder-soft) 18%, var(--folder) 100%);
+  background: linear-gradient(180deg, var(--folder-soft) 0%, var(--folder-soft) 18%, color-mix(in oklab, var(--folder-soft) 50%, var(--folder)) 100%);
 }
 
 /* The raised tab on the left, and its sloped right edge */
@@ -1126,12 +1146,13 @@ button{
   height: 88%;
   border-radius: 0.65rem;
   background:
-    linear-gradient(#e7e3ee, #e7e3ee) no-repeat 16% 24% / 58% 7%,
-    linear-gradient(#e7e3ee, #e7e3ee) no-repeat 16% 42% / 70% 7%,
-    linear-gradient(#e7e3ee, #e7e3ee) no-repeat 16% 60% / 46% 7%,
-    #fff;
-  box-shadow: 0 2px 8px rgba(22, 18, 43, 0.14);
-  transform: rotate(var(--tilt));
+    linear-gradient(#e6e2ee, #e6e2ee) no-repeat 16% 24% / 58% 7%,
+    linear-gradient(#e6e2ee, #e6e2ee) no-repeat 16% 42% / 70% 7%,
+    linear-gradient(#e6e2ee, #e6e2ee) no-repeat 16% 60% / 46% 7%,
+    #fffdf8;
+  box-shadow: 0 2px 6px rgba(22, 18, 43, 0.12);
+  transform: translateY(var(--lift, 0)) rotate(var(--tilt));
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* One page: centred */
@@ -1184,10 +1205,10 @@ button{
   justify-content: flex-end;
   padding: 0 7cqi 6cqi;
   border-radius: 0 0 var(--radius) var(--radius);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--folder) 84%, white) 0%, var(--folder) 55%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--folder) 70%, white) 0%, var(--folder) 45%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    0 -10px 16px -12px rgba(22, 18, 43, 0.45);
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    0 -10px 16px -12px rgba(22, 18, 43, 0.3);
 }
 
 .library-folder-pocket h3 {
@@ -1206,7 +1227,7 @@ button{
   font-size: clamp(0.82rem, 5cqi, 1rem);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.9);
+  color: #4a4466;
 }
 
 /* Phones: one folder per row, a little flatter, so names have room */
@@ -2072,4 +2093,194 @@ button:hover{
 button:active{
   transform: scale(0.97);
   transition: 0.1s ease-in-out;
+}
+
+/* ---------- Library: open folders, dialogs ---------- */
+
+/* Folders are buttons that open the folder view */
+.library-folder-open {
+  cursor: pointer;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.library-folder-open:hover {
+  transform: translateY(-3px);
+}
+
+.library-folder-open:hover .library-folder-page {
+  --lift: -5%;
+}
+
+.library-folder-open:focus-visible {
+  outline: 2px solid #16122b;
+  outline-offset: 4px;
+  border-radius: 1.45rem;
+}
+
+.library-folder-header {
+  margin-bottom: 1.25rem;
+}
+
+#library-stacks-heading:focus {
+  outline: none;
+}
+
+.library-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0 0.25rem;
+  margin-left: -0.25rem;
+  border: 0;
+  background: none;
+  color: #4a4466;
+  font-weight: 700;
+}
+
+.library-back:hover {
+  color: #16122b;
+}
+
+.library-folder-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.85rem;
+}
+
+.library-shelf .library-folder-title h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+}
+
+.library-folder-title > span {
+  color: #5c5674;
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.library-folder-actions {
+  display: flex;
+  gap: 0.35rem;
+  margin-left: auto;
+}
+
+.library-folder-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.5rem;
+  padding: 0 0.85rem;
+  border: 1px solid rgba(22, 18, 43, 0.14);
+  border-radius: 8px;
+  background: #fff;
+  color: #16122b;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.library-folder-actions button:hover {
+  background: #f6f0dc;
+}
+
+.library-back:focus-visible,
+.library-folder-actions button:focus-visible,
+.library-link-button:focus-visible,
+.library-move-option:focus-within {
+  outline: 2px solid #16122b;
+  outline-offset: 2px;
+}
+
+.library-cover-menu-list .library-menu-danger {
+  color: #b42334;
+}
+
+.library-dialog-text {
+  margin: 0 0 1rem;
+  color: #4a4466;
+  line-height: 1.5;
+}
+
+.library-dialog-error {
+  margin: 0 0 0.75rem;
+  color: #b42334;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.library-modal-actions button[type="submit"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.library-modal-actions .library-button-danger {
+  background: #b42334;
+  color: #fff;
+}
+
+.library-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #16122b;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.library-move-list {
+  display: grid;
+  gap: 0.25rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.library-move-option {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border-radius: 8px;
+  color: #16122b;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.library-move-option:hover,
+.library-move-option:has(input:checked) {
+  background: #f6f0dc;
+}
+
+.library-move-option input {
+  accent-color: #16122b;
+}
+
+@media (max-width: 560px) {
+  .library-folder-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-folder-open,
+  .library-folder-open:hover {
+    transform: none;
+    transition: none;
+  }
+
+  .library-folder-page {
+    transition: none;
+  }
+
+  .library-folder-open:hover .library-folder-page {
+    --lift: 0;
+  }
 }

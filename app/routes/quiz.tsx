@@ -132,11 +132,40 @@ export default function QuizPage(){
     }, [])
     
 
+    // Nothing to study yet: point to the editor instead of rendering an empty deck.
+    if (cards.length === 0) {
+        return(
+            <div className="bg-[#522258] min-h-screen p-[1rem] w-full flex items-center justify-center">
+                <div className="max-w-[420px] w-full bg-white rounded-[1.15rem] p-[1.75rem] text-center text-[#16122b]">
+                    <i className="bi bi-card-text text-[2rem] text-[#522258]" aria-hidden="true"></i>
+                    <h1 className="text-xl font-bold mt-[0.5rem]">
+                        {stack.stack_details?.stack_title || "Untitled stack"} has no cards yet
+                    </h1>
+                    <p className="text-[#5c5674] mt-[0.5rem]">Add a few cards, then come back to study.</p>
+                    <div className="flex gap-[0.75rem] justify-center mt-[1.25rem]">
+                        <button
+                            type="button"
+                            onClick={() => navigate('/main/mystack')}
+                            className="h-[2.75rem] px-[1rem] font-bold rounded-[8px]">
+                            Back to stacks
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => navigate(`/main/mystack/${stackId}`)}
+                            className="h-[2.75rem] px-[1.1rem] font-bold rounded-[8px] bg-[#16122b] text-[#f6f0dc]">
+                            Add cards
+                        </button>
+                    </div>
+                </div>
+            </div>
+        )
+    }
+
     return(
         <div
             className="
                 bg-[#522258] min-h-screen p-[1rem] w-full overflow-x-hidden">
-            
+
             {completed && track ? 
             <TrackResultsModal cards={cards} answers={answerTrack} correct={correct} incorrect={incorrect}/> : completed && !track ?
             <NonTrackResults total={cards.length} />:

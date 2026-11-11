@@ -14,7 +14,7 @@ export async function loader({request} : Route.LoaderArgs){
   const userId = await getUserId(request)
 
   if(userId){
-    return redirect('/main')
+    return redirect('/main/mystack')
   }
 }
 

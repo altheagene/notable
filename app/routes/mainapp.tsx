@@ -18,8 +18,13 @@ export async function loader({request} : Route.LoaderArgs){
     const {getUserId} = await import('../sessions.server')
     const userId = await getUserId(request)
     if(!userId){
-        console.log('aaaa')
         return redirect('/')
+    }
+
+    // /main has no page of its own: the library is home.
+    const {pathname} = new URL(request.url)
+    if (pathname === '/main' || pathname === '/main/') {
+        return redirect('/main/mystack')
     }
 
 //    const user_id = await fetch(`${API_URL}/isloggedin`)

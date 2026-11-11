@@ -1,6 +1,6 @@
 import type { Route } from "./+types/home";
 import notable_logo from '../images/notable_logo.png'
-import { Link, redirect, Form, type ActionFunctionArgs, useSearchParams } from "react-router";
+import { Link, redirect, Form, type ActionFunctionArgs, useActionData, useNavigation, useSearchParams } from "react-router";
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import {API_URL} from '../config.js'
@@ -19,7 +19,7 @@ export async function loader({request} : Route.LoaderArgs){
     const {getUserId} = await import ('../sessions.server');
     const userId = await getUserId(request)
     if(userId){
-        return redirect('/main')
+        return redirect('/main/mystack')
     }
 
     // const user_id = await fetch(`${API_URL}/isloggedin`, 
@@ -52,11 +52,18 @@ export async function action({request} : ActionFunctionArgs){
             body: JSON.stringify({username: username, user_password: password})
         })
 
+        if (response.status === 429) {
+            return {error: 'Too many login attempts. Try again in a few minutes.'}
+        }
         if (!response.ok) {
-            return null
+            return {error: "Couldn't log in right now. Please try again."}
         }
 
         const result = await response.json()
+
+        if (!result['correct_password']){
+            return {error: 'Incorrect username or password.'}
+        }
 
         if (result['correct_password']){
             return createUserSession({
@@ -64,7 +71,7 @@ export async function action({request} : ActionFunctionArgs){
                 userId: result['user_id'],
                 token: result['token'],
                 remember : true,
-                redirectUrl: '/main'
+                redirectUrl: '/main/mystack'
             })
         }
     }
@@ -82,7 +89,10 @@ export default function LoginRegister(){
     
 
     //State
-    const [validUsername, setValidUsername] = useState(false) 
+    const loginResult = useActionData<{error?: string} | null>()
+    const navigation = useNavigation()
+    const loggingIn = navigation.state !== 'idle' && navigation.formData?.get('_action') === 'login'
+    const [validUsername, setValidUsername] = useState(false)
     const [chosen, setChosen] = useState(location || 'login');
 
     useEffect(() => {
@@ -410,12 +420,18 @@ export default function LoginRegister(){
                                 </button>
                             </div>
                         </label>
+                        {loginResult?.error && !loggingIn &&
+                            <p className="auth-error" role="alert">
+                                <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                                {loginResult.error}
+                            </p>}
                         <button
                             value="login"
                             name="_action"
                             type="submit"
                             className="auth-cta"
-                        >Log in</button>
+                            disabled={loggingIn}
+                        >{loggingIn ? 'Logging in…' : 'Log in'}</button>
                     </Form>
                     <p className="auth-switch">
                         New here?{" "}

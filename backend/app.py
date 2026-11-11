@@ -12,6 +12,8 @@ from email.mime.text import MIMEText
 
 import redis
 from dotenv import load_dotenv
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from openai import OpenAI
@@ -45,7 +47,12 @@ r = redis.Redis(
     host=os.getenv('REDIS_HOST', 'localhost'),
     port=int(os.getenv('REDIS_PORT', '6379')),
     db=0,
-    decode_responses=True
+    decode_responses=True,
+    # Fail fast if Redis is down: on Windows a refused connection takes ~2s per
+    # address, and the default client retries on timeouts.
+    socket_connect_timeout=0.5,
+    socket_timeout=2,
+    retry=Retry(NoBackoff(), 0),
 )
 
 
@@ -82,6 +89,7 @@ def required(data: dict, *names):
 # Longest text each field can hold. Keep in sync with LIMITS in app/config.js.
 MAX_TITLE = 60          # card_stack.stack_title VARCHAR(60)
 MAX_DESCRIPTION = 200   # card_stack.stack_description VARCHAR(200)
+MAX_FOLDER_NAME = 40    # folders.folder_name VARCHAR(100); kept short to fit the folder
 MAX_CARD_TEXT = 5000    # card_stack_questions.question / answer (TEXT)
 
 
@@ -156,6 +164,22 @@ def require_stack(stack_id, user_id):
         raise HTTPException(status_code=404, detail='Stack not found')
 
 
+def require_folder(folder_id, user_id):
+    if not fetch_one(
+        'SELECT folder_id FROM folders WHERE folder_id = %s AND user_id = %s',
+        (folder_id, user_id)
+    ):
+        raise HTTPException(status_code=404, detail='Folder not found')
+
+
+def folder_name_from(data):
+    name = str(required(data, 'folder_name')).strip()
+    if not name:
+        raise HTTPException(status_code=400, detail='Folder name is required')
+    check_length('Folder name', name, MAX_FOLDER_NAME)
+    return name
+
+
 def require_card(card_id, user_id):
     if not fetch_one(
         '''
@@ -168,15 +192,26 @@ def require_card(card_id, user_id):
         raise HTTPException(status_code=404, detail='Card not found')
 
 
+_redis_down_until = 0.0
+
+
 def rate_limited(key, limit, window_seconds) -> bool:
-    """Count one attempt against `key`; True once `limit` is exceeded in the window."""
+    """Count one attempt against `key`; True once `limit` is exceeded in the window.
+
+    If Redis is unreachable, rate limiting is skipped (logged), and Redis isn't
+    tried again for 30 seconds so every request doesn't wait on a dead server.
+    """
+    global _redis_down_until
+    if time.time() < _redis_down_until:
+        return False
     try:
         attempts = r.incr(key)
         if attempts == 1:
             r.expire(key, window_seconds)
         return attempts > limit
     except redis.RedisError as e:
-        log.warning('Rate limiting unavailable (Redis): %s', e)
+        _redis_down_until = time.time() + 30
+        log.warning('Rate limiting unavailable for 30s (Redis): %s', e)
         return False
 
 
@@ -323,7 +358,20 @@ def verify_login(data: dict = Body(...)):
 
     user = fetch_one('SELECT user_id, user_password FROM users WHERE username = %s', (username,))
 
-    if not user or not verify_password(user_password, user['user_password']):
+    stored = user['user_password'] if user else None
+    if stored and not stored.startswith('scrypt$'):
+        # Legacy plain-text password: check it the way the old code did, inside
+        # MySQL. The table's collation ignores case and accents, so users who
+        # always typed it that way can still get in. It is re-hashed below with
+        # exactly what they typed, and compared exactly from then on.
+        ok = fetch_one(
+            'SELECT user_id FROM users WHERE user_id = %s AND user_password = %s',
+            (user['user_id'], user_password)
+        ) is not None
+    else:
+        ok = bool(stored) and verify_password(user_password, stored)
+
+    if not ok:
         return {'correct_password': False}
 
     if not user['user_password'].startswith('scrypt$'):
@@ -401,11 +449,54 @@ def delete_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
 
 @app.post('/createfolder')
 def create_folder(data: dict = Body(...), user_id: int = Depends(current_user)):
-    folder_name, folder_description = required(data, 'folder_name', 'folder_description')
-    execute(
+    folder_name = folder_name_from(data)
+    folder_description = str(data.get('folder_description') or '').strip()
+    check_length('Description', folder_description, MAX_DESCRIPTION)
+    _, folder_id = execute(
         'INSERT INTO folders (user_id, folder_name, folder_description) VALUES (%s, %s, %s)',
         (user_id, folder_name, folder_description)
     )
+    return {'success': True, 'folder': {
+        'folder_id': folder_id, 'folder_name': folder_name,
+        'folder_description': folder_description, 'stack_count': 0,
+    }}
+
+
+@app.post('/renamefolder')
+def rename_folder(data: dict = Body(...), user_id: int = Depends(current_user)):
+    folder_id = required(data, 'folder_id')
+    folder_name = folder_name_from(data)
+    require_folder(folder_id, user_id)
+    execute('UPDATE folders SET folder_name = %s WHERE folder_id = %s AND user_id = %s',
+            (folder_name, folder_id, user_id))
+    return {'success': True}
+
+
+@app.post('/deletefolder')
+def delete_folder(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Deletes the folder only; its stacks move back to the main shelf."""
+    folder_id = required(data, 'folder_id')
+    with transaction() as cur:
+        cur.execute('SELECT folder_id FROM folders WHERE folder_id = %s AND user_id = %s FOR UPDATE',
+                    (folder_id, user_id))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail='Folder not found')
+        cur.execute('UPDATE card_stack SET folder_id = NULL WHERE folder_id = %s AND user_id = %s',
+                    (folder_id, user_id))
+        cur.execute('DELETE FROM folders WHERE folder_id = %s', (folder_id,))
+    return {'success': True}
+
+
+@app.post('/movestack')
+def move_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """folder_id null takes the stack out of its folder."""
+    stack_id = required(data, 'stack_id')
+    folder_id = data.get('folder_id')
+    require_stack(stack_id, user_id)
+    if folder_id is not None:
+        require_folder(folder_id, user_id)
+    execute('UPDATE card_stack SET folder_id = %s WHERE stack_id = %s AND user_id = %s',
+            (folder_id, stack_id, user_id))
     return {'success': True}
 
 
@@ -447,13 +538,16 @@ def save_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
     )
     check_length('Title', stack_title, MAX_TITLE)
     check_length('Description', stack_description, MAX_DESCRIPTION)
+    folder_id = data.get('folder_id')
+    if folder_id is not None:
+        require_folder(folder_id, user_id)
     _, stack_id = execute(
         '''
         INSERT INTO card_stack
-        (stack_title, stack_description, user_id, bg_color, border_color)
-        VALUES (%s, %s, %s, %s, %s)
+        (stack_title, stack_description, user_id, bg_color, border_color, folder_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ''',
-        (stack_title, stack_description, user_id, bg_color, border_color)
+        (stack_title, stack_description, user_id, bg_color, border_color, folder_id)
     )
     return {'id': stack_id}
 
