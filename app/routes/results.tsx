@@ -65,7 +65,7 @@ function formatDuration(totalSeconds: number) {
 export default function ResultsPage(){
     const results = useLoaderData<ResultData>()
     return(
-        <div className='bg-[#f4f4f4] min-h-full'>
+        <div className='bg-[#faf8f3] min-h-full'>
             <TrackedResult {...results} />
         </div>
     )
@@ -74,16 +74,16 @@ export default function ResultsPage(){
 function ResultCardView({card, right}: {card: ResultCard, right: boolean}) {
     return (
         // Cards grow with their text, so long answers are never cut off.
-        <li className='w-full max-w-[330px] border border-[#822B8D] rounded-[15px] overflow-hidden bg-white flex flex-col'>
+        <li className='w-full max-w-[330px] border border-[rgba(22,18,43,0.08)] rounded-[1.1rem] overflow-hidden bg-white shadow-[0_8px_20px_rgba(22,18,43,0.08)] flex flex-col'>
             {/* Icon and word as well as colour, so it reads without colour vision */}
             <p className={`flex items-center gap-[0.4rem] px-[1rem] h-[34px] text-sm font-semibold
-                ${right ? 'bg-[#e3f1dc] text-[#2f6a1f]' : 'bg-[#fbe0e0] text-[#a12a2a]'}`}>
+                ${right ? 'bg-mint text-[#1f5c3d]' : 'bg-peach text-[#8f2a1c]'}`}>
                 <i className={`bi ${right ? 'bi-check-circle-fill' : 'bi-x-circle-fill'}`} aria-hidden="true"></i>
                 {right ? 'Got it right' : 'Missed'}
             </p>
             <div className='p-[1rem] flex flex-1 flex-col justify-between gap-[1rem]'>
                 <p className='break-words'>{card.question}</p>
-                <div className='bg-[#F5F5F5] border-2 border-[#D9D9D9] p-[0.8rem] rounded-[10px] text-sm break-words'>
+                <div className='bg-[#faf8f3] border border-[rgba(22,18,43,0.08)] p-[0.8rem] rounded-[10px] text-sm break-words'>
                     <p className='mb-[0.5rem] font-semibold'>Answer</p>
                     <p>{card.answer}</p>
                 </div>
@@ -107,11 +107,11 @@ function TrackedResult({cards, answerTrack, title, stackId, seconds, subset} : R
             <section className='
                 bg-white
                 max-w-[700px] w-full
-                border-2 border-[#C594CC]
-                p-[1.5rem] sm:p-[2rem] sm:pl-[3rem] rounded-[30px] my-shadow
+                border border-[rgba(22,18,43,0.08)]
+                p-[1.5rem] sm:p-[2rem] sm:pl-[3rem] rounded-[1.35rem] shadow-[0_12px_28px_rgba(22,18,43,0.12)]
                 flex flex-col gap-[1.25rem]'>
                 <div>
-                    <h1 className='text-2xl font-bold text-[#272626]'>{title || "Untitled stack"}</h1>
+                    <h1 className='text-2xl font-bold text-ink'>{title || "Untitled stack"}</h1>
                     {subset && <p className='text-sm text-[#5c5674]'>Missed cards only</p>}
                 </div>
                 <div className='flex flex-wrap gap-x-[2.5rem] gap-y-[1rem] items-end'>
@@ -139,7 +139,7 @@ function TrackedResult({cards, answerTrack, title, stackId, seconds, subset} : R
                             Study the {missed.length} missed {missed.length === 1 ? "card" : "cards"}
                         </Link>}
                     <Link
-                        className='flex justify-center items-center gap-[0.35rem] h-[44px] px-[1rem] bg-[#C594CC] font-semibold rounded-[10px]'
+                        className='flex justify-center items-center gap-[0.35rem] h-[44px] px-[1rem] bg-white border border-[rgba(22,18,43,0.16)] text-ink font-semibold rounded-[10px] hover:bg-cream'
                         to={`/main/quiz/${stackId}`}>
                         <i className='bi bi-arrow-clockwise' aria-hidden="true"></i>
                         {subset ? "Study all cards" : "Retake all"}

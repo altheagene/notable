@@ -186,9 +186,9 @@ function QuizPage(){
     // Nothing to study yet: point to the editor instead of rendering an empty deck.
     if (cards.length === 0) {
         return(
-            <div className="bg-[#522258] min-h-screen p-[1rem] w-full flex items-center justify-center">
+            <div className="bg-ink min-h-screen p-[1rem] w-full flex items-center justify-center">
                 <div className="max-w-[420px] w-full bg-white rounded-[1.15rem] p-[1.75rem] text-center text-[#16122b]">
-                    <i className="bi bi-card-text text-[2rem] text-[#522258]" aria-hidden="true"></i>
+                    <i className="bi bi-card-text text-[2rem] text-ink" aria-hidden="true"></i>
                     <h1 className="text-xl font-bold mt-[0.5rem]">
                         {stack.stack_details?.stack_title || "Untitled stack"} has no cards yet
                     </h1>
@@ -217,7 +217,7 @@ function QuizPage(){
     )
 
     return(
-        <div className="bg-[#522258] min-h-full p-[1rem] w-full overflow-x-hidden">
+        <div className="bg-ink min-h-full p-[1rem] w-full overflow-x-hidden">
 
             {completed ?
             <NonTrackResults
@@ -229,16 +229,16 @@ function QuizPage(){
             <div className="mt-[0.25rem] sm:mt-[2rem] w-full flex flex-col justify-center items-center relative gap-[0.75rem] sm:gap-[1rem]">
                 <div className="flex flex-wrap items-center justify-between gap-[0.75rem] max-w-[800px] w-full sm:mb-[1rem]">
                     <div>
-                        <h1 className="text-xl sm:text-2xl font-semibold text-[#f4f4f4]">
+                        <h1 className="text-xl sm:text-2xl font-semibold text-cream">
                             {stack.stack_details.stack_title || "Untitled stack"}
                         </h1>
                         {isSubset &&
-                            <p className="text-sm text-[#d9c8e0]">
+                            <p className="text-sm text-[#c8bddc]">
                                 Studying the {cards.length} {cards.length === 1 ? "card" : "cards"} you missed ·{" "}
                                 <Link className="underline underline-offset-2 text-white" to={`/main/quiz/${stackId}`}>Study all cards</Link>
                             </p>}
                     </div>
-                    <div className="flex p-[3px] rounded-[10px] bg-[#3d1942] text-sm font-semibold" role="group" aria-label="Study mode">
+                    <div className="flex p-[3px] rounded-[10px] bg-ink-soft text-sm font-semibold" role="group" aria-label="Study mode">
                         {([
                             [true, 'Test yourself', 'Mark each card right or wrong and get a score'],
                             [false, 'Just review', 'Flip through the cards freely, no score']
@@ -250,7 +250,7 @@ function QuizPage(){
                                 title={hint}
                                 onClick={() => setTestMode(value)}
                                 className={`h-[36px] px-[0.85rem] rounded-[8px] transition-colors focus-visible:outline-2 focus-visible:outline-white
-                                    ${track === value ? 'bg-white text-[#3d1942]' : 'text-[#e9dcef] hover:text-white'}`}>
+                                    ${track === value ? 'bg-cream text-ink' : 'text-[#c8bddc] hover:text-white'}`}>
                                 {label}
                             </button>
                         ))}
@@ -259,12 +259,12 @@ function QuizPage(){
                 {track &&
                     <div className='flex justify-between max-w-[800px] w-full font-semibold text-white' aria-live="polite">
                         <div className='flex gap-[0.5rem] items-center'>
-                            <div className='flex items-center justify-center bg-[#D65555] w-[36px] h-[36px] sm:w-[40px] sm:h-[40px] rounded-[20px]'>{incorrect}</div>
+                            <div className='flex items-center justify-center bg-peach text-ink w-[36px] h-[36px] sm:w-[40px] sm:h-[40px] rounded-[20px]'>{incorrect}</div>
                             <p>Wrong</p>
                         </div>
                        <div className='flex gap-[0.5rem] items-center'>
                             <p>Right</p>
-                            <div className='flex items-center justify-center bg-[#6BAB52] w-[36px] h-[36px] sm:w-[40px] sm:h-[40px] rounded-[20px]'>{correct}</div>
+                            <div className='flex items-center justify-center bg-mint text-ink w-[36px] h-[36px] sm:w-[40px] sm:h-[40px] rounded-[20px]'>{correct}</div>
                         </div>
                     </div>
                 }
@@ -313,7 +313,7 @@ function QuizPage(){
                         <button
                             type="button"
                             onClick={flipIt}
-                            className="h-[50px] px-[1.5rem] rounded-[25px] bg-white text-[#3d1942] font-bold border-4 border-[#e9dcef] hover:bg-[#f6f0dc] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+                            className="h-[50px] px-[1.5rem] rounded-[25px] bg-cream text-ink font-bold border-4 border-cream hover:bg-white hover:border-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
                             Show answer
                         </button>
                     </> :
@@ -325,9 +325,9 @@ function QuizPage(){
                         aria-label="I got it wrong (← key)"
                         title="Wrong (←)"
                         className="
-                            border-[#D65555] border-4
-                            quiz-nav-btn bg-white text-[#D65555]
-                            hover:bg-[#D65555] hover:text-white"><i className='bi bi-x' aria-hidden="true"></i></button> :
+                            border-peach border-4
+                            quiz-nav-btn bg-white text-[#b42334]
+                            hover:bg-peach"><i className='bi bi-x' aria-hidden="true"></i></button> :
                     <button
                         type='button'
                         onClick={prevClick}
@@ -335,9 +335,9 @@ function QuizPage(){
                         aria-label="Previous card (← key)"
                         title="Previous (←)"
                         className="
-                            border-[gray] border-4
-                            quiz-nav-btn bg-white text-[gray]
-                            hover:bg-[gray] hover:text-white disabled:opacity-50"><i className='bi bi-arrow-left' aria-hidden="true"></i></button>
+                            border-[#c8bddc] border-4
+                            quiz-nav-btn bg-white text-ink
+                            hover:bg-cream disabled:opacity-50"><i className='bi bi-arrow-left' aria-hidden="true"></i></button>
                     }
 
                     <p aria-live="polite"><span className="sr-only">Card </span>{currentCard + 1} / {cards.length}</p>
@@ -348,18 +348,18 @@ function QuizPage(){
                         aria-label="I got it right (→ key)"
                         title="Right (→)"
                         className="
-                            border-[#6BAB52] border-4
-                            quiz-nav-btn bg-white text-[#6BAB52]
-                            hover:bg-[#6BAB52] hover:text-white"><i className='bi bi-check-lg' aria-hidden="true"></i></button> :
+                            border-mint border-4
+                            quiz-nav-btn bg-white text-[#1f6b47]
+                            hover:bg-mint"><i className='bi bi-check-lg' aria-hidden="true"></i></button> :
                     <button
                         type='button'
                         onClick={nextClick}
                         aria-label={currentCard === cards.length - 1 ? "Finish (→ key)" : "Next card (→ key)"}
                         title={currentCard === cards.length - 1 ? "Finish (→)" : "Next (→)"}
                         className="
-                            border-[gray] border-4
-                            quiz-nav-btn bg-white text-[gray]
-                            hover:bg-[gray]"><i className='bi bi-arrow-right' aria-hidden="true"></i></button>
+                            border-[#c8bddc] border-4
+                            quiz-nav-btn bg-white text-ink
+                            hover:bg-cream"><i className='bi bi-arrow-right' aria-hidden="true"></i></button>
                     }
                     </>}
                     </div>
@@ -375,7 +375,7 @@ function QuizPage(){
                         </button>
                     }
                 </div>
-                <p className="hidden sm:block text-sm text-[#d9c8e0]">
+                <p className="hidden sm:block text-sm text-[#c8bddc]">
                     {!track
                         ? "Space to flip · ← → to move between cards"
                         : isFlipped
@@ -392,14 +392,14 @@ function QuizPage(){
 function CardFaces({card, isFlipped, onFlip}: {card: Card, isFlipped: boolean, onFlip: () => void}) {
     const face = `
         absolute inset-0 flex overflow-y-auto backface-hidden cursor-pointer
-        p-[1.25rem] sm:p-[2rem] text-center bg-[#f4f4f4]
-        border-[0.75rem] sm:border-[1rem] border-[#822b8d80] rounded-[10px]
+        p-[1.25rem] sm:p-[2rem] text-center bg-[#fffdf8]
+        border-[0.75rem] sm:border-[1rem] border-cream rounded-[1.1rem]
         focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-white`
     return (
         <motion.div
             animate={{rotateY: isFlipped ? 180 : 0}}
             transition={{ duration: 0.3, ease: 'easeOut' }}
-            className="relative w-full h-full transform-3d perspective-[1000px] font-medium text-lg text-[#272626]">
+            className="relative w-full h-full transform-3d perspective-[1000px] font-medium text-lg text-ink">
             <div
                 data-card-face
                 role="button"
