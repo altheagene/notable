@@ -98,6 +98,21 @@ export default function CreateStack(){
     const [title, setTitle] = useState('Untitled Stack');
     const [description, setDescription] = useState('')
     const [tags, setTags] = useState<string[]>(card_stack.tags);
+    // The card nearest the top of the page, highlighted in the number rail.
+    const mainRef = useRef<HTMLDivElement>(null)
+    const [activeCard, setActiveCard] = useState(0)
+    // Cards show as a grid of small cards, or as a list of wide ones with the
+    // question and answer side by side. The choice is kept per browser.
+    const [cardLayout, setCardLayout] = useState<'grid' | 'list'>('list')
+    useEffect(() => {
+        try {
+            if (localStorage.getItem('notable.cardLayout') === 'grid') setCardLayout('grid')
+        } catch {}
+    }, [])
+    function chooseLayout(layout: 'grid' | 'list'){
+        setCardLayout(layout)
+        try { localStorage.setItem('notable.cardLayout', layout) } catch {}
+    }
     // One message at a time at the bottom of the screen: an undo offer or a problem.
     type Toast = {message: string, tone: 'info' | 'error', undo?: () => void}
     const [toast, setToast] = useState<Toast | null>(null)
@@ -186,9 +201,10 @@ export default function CreateStack(){
                         </button>
                     </div>
                 </div>
-                <label className="editor-field">
-                    Question
+                <label className="editor-field editor-field-question">
+                    <span className="editor-field-label">Question</span>
                     <textarea
+                        placeholder="Type the question"
                         value={question.question}
                         maxLength={LIMITS.cardText}
                         onChange={(e) => editCardField(index, question.card_id, 'question', e.target.value)}
@@ -203,12 +219,13 @@ export default function CreateStack(){
                                 className="editor-photo-remove"
                                 onClick={() => removePhoto(index, question.card_id)}
                             >
-                                Remove photo
+                                <i className="bi bi-x-lg" aria-hidden="true"></i>
+                                <span>Remove photo</span>
                             </button>
                         </> :
                         <label className="editor-photo-add">
                             <i className="bi bi-image" aria-hidden="true"></i>
-                            Add photo
+                            <span>Add photo</span>
                             <input
                                 type="file"
                                 accept="image/*"
@@ -221,9 +238,10 @@ export default function CreateStack(){
                             />
                         </label>}
                 </div>
-                <label className="editor-field">
-                    Answer
+                <label className="editor-field editor-field-answer">
+                    <span className="editor-field-label">Answer</span>
                     <textarea
+                        placeholder="Type the answer"
                         value={question.answer}
                         maxLength={LIMITS.cardText}
                         onChange={(e) => editCardField(index, question.card_id, 'answer', e.target.value)}
@@ -609,10 +627,7 @@ export default function CreateStack(){
     function scrollToCard(id:number){
         const element = document.getElementById(id.toString())
         if(!element) return;
-        element.style.scrollMarginTop = "80px";
-        element.scrollIntoView({
-            behavior: 'smooth'
-        })
+        element.scrollIntoView({behavior: 'smooth', block: 'start'})
         setSelectedCard(id)
         setGleamCard(null)
         requestAnimationFrame(() => setGleamCard(id))
@@ -620,6 +635,29 @@ export default function CreateStack(){
             setGleamCard((current) => current === id ? null : current)
         }, 1900)
     }
+
+    // Follow the scroll so the rail shows which card you're on.
+    useEffect(() => {
+        const main = mainRef.current
+        if (!main) return
+        let frame = 0
+        const update = () => {
+            cancelAnimationFrame(frame)
+            frame = requestAnimationFrame(() => {
+                const cards = main.querySelectorAll<HTMLElement>('[data-card-id]')
+                // The first card that is still mostly on screen at the top.
+                const top = main.getBoundingClientRect().top + 60
+                const current = [...cards].findIndex(card => card.getBoundingClientRect().bottom > top)
+                setActiveCard(Math.max(current, 0))
+            })
+        }
+        update()
+        main.addEventListener('scroll', update, {passive: true})
+        return () => {
+            main.removeEventListener('scroll', update)
+            cancelAnimationFrame(frame)
+        }
+    }, [questions.length])
 
     // --------------------USE EFFECTS--------------------------------
     // ===============================================================
@@ -676,19 +714,7 @@ export default function CreateStack(){
 
     return(
         <div className="editor">
-            <aside className="editor-rail" aria-label="Jump to a card">
-                {questions.map((question, index) => (
-                    <button
-                        type="button"
-                        key={question.card_id ?? index}
-                        aria-current={selectedCard === index}
-                        onClick={() => scrollToCard(index)}
-                    >
-                        {index + 1}
-                    </button>
-                ))}
-            </aside>
-            <div className="editor-main">
+            <div className="editor-main" ref={mainRef}>
                 <section className="editor-card editor-stack" aria-label="Stack details">
                     <header className="editor-head">
                         <div
@@ -767,7 +793,50 @@ export default function CreateStack(){
                     </div>
                 </section>
 
-                <section className="editor-deck" aria-label="Cards">
+                <div className="editor-cards">
+                <nav className="editor-rail" aria-label="Jump to a card">
+                    <ol>
+                        {questions.map((question, index) => (
+                            <li key={question.card_id ?? index}>
+                                <button
+                                    type="button"
+                                    aria-label={`Card ${index + 1}`}
+                                    aria-current={activeCard === index ? 'location' : undefined}
+                                    onClick={() => scrollToCard(index)}
+                                >
+                                    {index + 1}
+                                </button>
+                            </li>
+                        ))}
+                    </ol>
+                </nav>
+                <div className="editor-deck-bar">
+                    <h2 id="editor-cards-heading">
+                        Cards <span className="library-shelf-count">{questions.length}</span>
+                    </h2>
+                    <div className="editor-layout" role="group" aria-label="Card layout">
+                        <button
+                            type="button"
+                            aria-pressed={cardLayout === 'grid'}
+                            onClick={() => chooseLayout('grid')}
+                        >
+                            <i className="bi bi-grid-3x2-gap" aria-hidden="true"></i>
+                            Grid
+                        </button>
+                        <button
+                            type="button"
+                            aria-pressed={cardLayout === 'list'}
+                            onClick={() => chooseLayout('list')}
+                        >
+                            <i className="bi bi-view-stacked" aria-hidden="true"></i>
+                            List
+                        </button>
+                    </div>
+                </div>
+                <section
+                    className={`editor-deck${cardLayout === 'list' ? ' editor-deck-list' : ''}`}
+                    aria-labelledby="editor-cards-heading"
+                >
                     <AnimatePresence>
                         {questionCards}
                     </AnimatePresence>
@@ -778,6 +847,7 @@ export default function CreateStack(){
                         Add a card
                     </button>
                 </section>
+                </div>
             </div>
             <div className="editor-toast-region" aria-live={toast?.tone === 'error' ? 'assertive' : 'polite'}>
                 {toast &&
