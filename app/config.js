@@ -8,5 +8,7 @@ export const LIMITS = {
     title: 60,
     description: 200,
     cardText: 5000,
-    folderName: 40
+    folderName: 40,
+    tags: 10,
+    tagLength: 24
 }

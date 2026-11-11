@@ -18,7 +18,8 @@ export async function loader({params, request} : Route.LoaderArgs){
         user_id: user_id,
         bg_color: jsonified[0].bg_color || '#C2E2FA',
         border_color: jsonified[0].border_color || '#31A1F5',
-        cover_image: jsonified[0].cover_image || ''
+        cover_image: jsonified[0].cover_image || '',
+        tags: (jsonified[0].tags || []) as string[]
     }
 
     return myStackInfo
@@ -96,7 +97,12 @@ export default function CreateStack(){
 
     const [title, setTitle] = useState('Untitled Stack');
     const [description, setDescription] = useState('')
-    const [tags, setTags] = useState<string[]>([]);
+    const [tags, setTags] = useState<string[]>(card_stack.tags);
+    // One message at a time at the bottom of the screen: an undo offer or a problem.
+    type Toast = {message: string, tone: 'info' | 'error', undo?: () => void}
+    const [toast, setToast] = useState<Toast | null>(null)
+    // After adding or moving a card, which control to focus once it renders.
+    const [focusTarget, setFocusTarget] = useState<{card_id: number, selector: string, block: ScrollLogicalPosition} | null>(null)
     const [questions, setQuestions] = useState<any[]>([])
     const [selectedCard, setSelectedCard] = useState<number | null>(null)
     const [gleamCard, setGleamCard] = useState<number | null>(null)
@@ -111,6 +117,7 @@ export default function CreateStack(){
                 animate={{opacity: 1}}
                 exit={{opacity: 0}}
                 id={index.toString()}
+                data-card-id={question.card_id}
                 className={`editor-card${selectedCard === index ? " editor-card-chosen" : ""}${gleamCard === index ? " editor-card-gleam" : ""}${dragIndex === index ? " editor-card-dragging" : ""}${dropIndex === index && dragIndex !== index ? " editor-card-drop" : ""}`}
                 onDragOver={(event) => {
                     if (dragIndex == null) return
@@ -128,10 +135,33 @@ export default function CreateStack(){
                 <div className="editor-card-head">
                     <p>{index + 1}</p>
                     <div className="editor-card-tools">
+                        {/* Buttons work with touch and keyboard; dragging is a mouse extra */}
+                        <button
+                            type="button"
+                            className="editor-card-move editor-card-move-up"
+                            aria-label={`Move card ${index + 1} up`}
+                            title="Move up"
+                            disabled={index === 0}
+                            onClick={() => moveCard(index, index - 1, 'button')}
+                        >
+                            <i className="bi bi-arrow-up" aria-hidden="true"></i>
+                        </button>
+                        <button
+                            type="button"
+                            className="editor-card-move editor-card-move-down"
+                            aria-label={`Move card ${index + 1} down`}
+                            title="Move down"
+                            disabled={index === questions.length - 1}
+                            onClick={() => moveCard(index, index + 1, 'button')}
+                        >
+                            <i className="bi bi-arrow-down" aria-hidden="true"></i>
+                        </button>
                         <button
                             type="button"
                             className="editor-card-grip"
-                            aria-label={`Reorder card ${index + 1}`}
+                            aria-hidden="true"
+                            tabIndex={-1}
+                            title="Drag to reorder"
                             draggable
                             onDragStart={(event) => {
                                 setDragIndex(index)
@@ -149,6 +179,7 @@ export default function CreateStack(){
                             type="button"
                             className="editor-card-remove"
                             aria-label={`Delete card ${index + 1}`}
+                            title="Delete card"
                             onClick={() => deleteCard(index, question.card_id)}
                         >
                             <i className="bi bi-trash" aria-hidden="true"></i>
@@ -204,19 +235,16 @@ export default function CreateStack(){
 
     const tagsElements = tags.map((tag, index) => {
         return(
-            <button
-                type="button"
-                key={`${tag}-${index}`}
-                onClick={() => editTag(tag, index)}
-                className="editor-tag"
-            >
+            <span key={`${tag}-${index}`} className="editor-tag">
                 {tag}
-                <i
-                    className="bi bi-x-lg"
-                    aria-label={`Remove ${tag}`}
-                    onClick={(e) => {e.stopPropagation(); deleteTag(index)}}
-                />
-            </button>
+                <button
+                    type="button"
+                    aria-label={`Remove tag ${tag}`}
+                    onClick={() => deleteTag(index)}
+                >
+                    <i className="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </span>
         )
     })
 
@@ -235,14 +263,41 @@ export default function CreateStack(){
     }
 
     async function addCoverPhoto(file: File){
+        if (!checkPhoto(file)) return
+        const previous = myStack.cover_image
+        let cover_image: string
         try {
-            const cover_image = await compressImage(file)
-            await persistCover(cover_image)
+            cover_image = await compressImage(file)
         } catch {
+            setToast({tone: 'error', message: "Couldn't read that photo. Try a different file."})
             return
         }
+        try {
+            await persistCover(cover_image)
+        } finally {
+            // Don't leave a preview of a cover that didn't save.
+            if (failedSaves.current.has('stack:look')) {
+                setMyStack(prev => prev.cover_image === cover_image ? {...prev, cover_image: previous} : prev)
+                setToast({tone: 'error', message: `Cover not saved: ${failedSaves.current.get('stack:look')}`})
+            }
+        }
     }
-    
+
+    // Photos must be images the browser can read; very large files are refused
+    // before we spend time shrinking them.
+    const MAX_PHOTO_MB = 20
+    function checkPhoto(file: File){
+        if (!file.type.startsWith('image/')) {
+            setToast({tone: 'error', message: `“${file.name}” isn't a photo. Choose a JPG, PNG, GIF or WebP image.`})
+            return false
+        }
+        if (file.size > MAX_PHOTO_MB * 1024 * 1024) {
+            setToast({tone: 'error', message: `That photo is too big (over ${MAX_PHOTO_MB} MB). Choose a smaller one.`})
+            return false
+        }
+        return true
+    }
+
     async function addCard(){
         const response = await save('addcard', 'addcard', {stack_id : myStack.stack_id})
         if (!response?.ok) return
@@ -251,7 +306,32 @@ export default function CreateStack(){
         const newCard = {...card, card_id: result.card_id}
 
         setQuestions(prev => [...prev , newCard])
+        // Take the writer straight to the new card's question.
+        setFocusTarget({card_id: result.card_id, selector: 'textarea', block: 'center'})
     }
+
+    // Focus (and scroll to) a card's control once it has rendered.
+    useEffect(() => {
+        if (!focusTarget) return
+        const cardElement = document.querySelector(`[data-card-id="${focusTarget.card_id}"]`)
+        if (!cardElement) return
+        let control = cardElement.querySelector<HTMLElement>(focusTarget.selector)
+        // A move button is disabled at either end of the list: use its partner.
+        if (control instanceof HTMLButtonElement && control.disabled) {
+            control = cardElement.querySelector<HTMLElement>('.editor-card-move:not(:disabled)')
+        }
+        control?.focus({preventScroll: true})
+        cardElement.scrollIntoView({block: focusTarget.block, behavior: 'smooth'})
+        setFocusTarget(null)
+    }, [questions, focusTarget])
+
+    // Messages without an undo fade after a while; undo offers last as long as
+    // the delete is pending.
+    useEffect(() => {
+        if (!toast || toast.undo) return
+        const timer = setTimeout(() => setToast(current => current === toast ? null : current), 7000)
+        return () => clearTimeout(timer)
+    }, [toast])
 
     // Debounced saves, one timer per key (e.g. "card:12:question"), so editing one
     // field never cancels the pending save of another. Anything still pending is
@@ -339,6 +419,7 @@ export default function CreateStack(){
     }
 
     function flushSaves(){
+        commitPendingDelete()
         for (const pending of pendingSaves.current.values()) {
             clearTimeout(pending.timer)
             pending.send()
@@ -368,12 +449,13 @@ export default function CreateStack(){
         })
     }
 
-    function moveCard(from:number | null, to:number){
-        if (from == null || from === to) {
+    function moveCard(from:number | null, to:number, via: 'drag' | 'button' = 'drag'){
+        if (from == null || from === to || to < 0 || to >= questions.length) {
             setDragIndex(null)
             setDropIndex(null)
             return
         }
+        const movedId = questions[from].card_id
         setQuestions((prev) => {
             const next = [...prev]
             const [moved] = next.splice(from, 1)
@@ -384,6 +466,11 @@ export default function CreateStack(){
         setDragIndex(null)
         setDropIndex(null)
         setSelectedCard(to)
+        if (via === 'button') {
+            // Keep focus on the same arrow so you can press it again.
+            const selector = to < from ? '.editor-card-move-up' : '.editor-card-move-down'
+            setFocusTarget({card_id: movedId, selector, block: 'nearest'})
+        }
     }
 
     async function persistCardField(card_id:number, type:string, value:string){
@@ -419,18 +506,28 @@ export default function CreateStack(){
     }
 
     async function addPhoto(index:number, card_id:number, file: File){
+        if (!checkPhoto(file)) return
+        let image: string
         try {
-            const image = await compressImage(file)
-            setQuestions(prev => prev.map((card, cardIndex) => cardIndex === index ? {...card, image} : card))
-            const response = await persistCardField(card_id, "image", image)
-            // Swap the local preview (a data URL) for the stored file's URL.
-            const stored = response?.ok ? (await response.json()).value : null
-            if (stored) {
-                setQuestions(prev => prev.map((card) =>
-                    card.card_id === card_id && card.image === image ? {...card, image: stored} : card))
-            }
+            image = await compressImage(file)
         } catch {
+            setToast({tone: 'error', message: "Couldn't read that photo. Try a different file."})
             return
+        }
+        setQuestions(prev => prev.map((card) => card.card_id === card_id ? {...card, image} : card))
+        const response = await persistCardField(card_id, "image", image)
+        if (!response?.ok) {
+            // Don't leave a preview of a photo that didn't save.
+            setQuestions(prev => prev.map((card) =>
+                card.card_id === card_id && card.image === image ? {...card, image: ''} : card))
+            setToast({tone: 'error', message: `Photo not saved: ${failedSaves.current.get(`card:${card_id}:image`) ?? 'please try again'}`})
+            return
+        }
+        // Swap the local preview (a data URL) for the stored file's URL.
+        const stored = (await response.json().catch(() => null))?.value
+        if (stored) {
+            setQuestions(prev => prev.map((card) =>
+                card.card_id === card_id && card.image === image ? {...card, image: stored} : card))
         }
     }
 
@@ -439,29 +536,74 @@ export default function CreateStack(){
         await persistCardField(card_id, "image", "")
     }
 
-    async function deleteCard(id:number, card_id){
-        const filtered = questions.filter((question,index) => index != id )
-        setQuestions(filtered)
-        cancelSaves(`card:${card_id}:`)
+    // Deleting a card hides it at once but waits a few seconds before telling the
+    // server, so "Undo" can bring it back. Leaving the page sends it right away.
+    const UNDO_SECONDS = 6
+    const pendingDelete = useRef<{card_id: number, timer: ReturnType<typeof setTimeout>, commit: () => void} | null>(null)
 
-        await save(`card:${card_id}:delete`, 'deletecard', {card_id: card_id})
+    function commitPendingDelete(){
+        const pending = pendingDelete.current
+        if (!pending) return
+        clearTimeout(pending.timer)
+        pending.commit()
+    }
+
+    function deleteCard(index:number, card_id:number){
+        commitPendingDelete()
+        const removed = questions[index]
+        setQuestions(prev => prev.filter(question => question.card_id !== card_id))
+        setSelectedCard(null)
+
+        const commit = () => {
+            pendingDelete.current = null
+            setToast(current => current?.undo ? null : current)
+            cancelSaves(`card:${card_id}:`)
+            save(`card:${card_id}:delete`, 'deletecard', {card_id: card_id}, true)
+        }
+        pendingDelete.current = {card_id, commit, timer: setTimeout(commit, UNDO_SECONDS * 1000)}
+        setToast({
+            tone: 'info',
+            message: `Card ${index + 1} deleted.`,
+            undo: () => {
+                const pending = pendingDelete.current
+                if (!pending || pending.card_id !== card_id) return
+                clearTimeout(pending.timer)
+                pendingDelete.current = null
+                setQuestions(prev => {
+                    const next = [...prev]
+                    next.splice(Math.min(index, next.length), 0, removed)
+                    persistOrder(next)
+                    return next
+                })
+                setToast(null)
+                setFocusTarget({card_id, selector: 'textarea', block: 'center'})
+            }
+        })
+    }
+
+    // Tags save as a whole list whenever one is added or removed.
+    function saveTags(next: string[]){
+        setTags(next)
+        save('tags', 'edittags', {stack_id: myStack.stack_id, tags: next})
     }
 
     function enterTag(value:string){
-        if (value.trim() === '')
+        const tag = value.split(/\s+/).join(' ').trim()
+        if (tag === '') return
+        if (tags.some(existing => existing.toLowerCase() === tag.toLowerCase())) {
+            setToast({tone: 'info', message: `“${tag}” is already a tag.`})
+        } else if (tags.length >= LIMITS.tags) {
+            setToast({tone: 'error', message: `A stack can have up to ${LIMITS.tags} tags.`})
             return
-        setTags(prev => [...prev, value.trim()])
+        } else {
+            saveTags([...tags, tag])
+        }
         if (tagInputRef.current) tagInputRef.current.value = ''
     }
 
     function deleteTag(id:number){
-        const filtered = tags.filter((tags, index) => index != id)
-        setTags(filtered)
-    }
-
-    function editTag(tag:string, id:number){
-        if (tagInputRef.current) tagInputRef.current.value = tag
-        deleteTag(id)
+        saveTags(tags.filter((_, index) => index != id))
+        tagInputRef.current?.focus()
     }
 
     function scrollToCard(id:number){
@@ -591,7 +733,14 @@ export default function CreateStack(){
                         <div className="editor-tags">
                             <input
                                 ref={tagInputRef}
-                                onKeyDown={(e) => e.key === 'Enter' && enterTag((e.target as HTMLInputElement).value)}
+                                aria-label="Add a tag (press Enter)"
+                                maxLength={LIMITS.tagLength}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ',') {
+                                        e.preventDefault()
+                                        enterTag((e.target as HTMLInputElement).value)
+                                    }
+                                }}
                                 placeholder="Add a tag"
                             />
                             {tagsElements}
@@ -629,6 +778,18 @@ export default function CreateStack(){
                         Add a card
                     </button>
                 </section>
+            </div>
+            <div className="editor-toast-region" aria-live={toast?.tone === 'error' ? 'assertive' : 'polite'}>
+                {toast &&
+                    <div className={`editor-toast${toast.tone === 'error' ? ' editor-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+                        {toast.tone === 'error' && <i className="bi bi-exclamation-circle" aria-hidden="true"></i>}
+                        <span>{toast.message}</span>
+                        {toast.undo &&
+                            <button type="button" onClick={toast.undo}>Undo</button>}
+                        <button type="button" className="editor-toast-close" aria-label="Dismiss" onClick={() => setToast(null)}>
+                            <i className="bi bi-x-lg" aria-hidden="true"></i>
+                        </button>
+                    </div>}
             </div>
         </div>
     )

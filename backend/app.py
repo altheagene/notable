@@ -89,6 +89,8 @@ def required(data: dict, *names):
 # Longest text each field can hold. Keep in sync with LIMITS in app/config.js.
 MAX_TITLE = 60          # card_stack.stack_title VARCHAR(60)
 MAX_DESCRIPTION = 200   # card_stack.stack_description VARCHAR(200)
+MAX_TAGS = 10           # card_stack.tags holds them as a JSON list (VARCHAR(400))
+MAX_TAG_LENGTH = 24
 MAX_FOLDER_NAME = 40    # folders.folder_name VARCHAR(100); kept short to fit the folder
 MAX_CARD_TEXT = 5000    # card_stack_questions.question / answer (TEXT)
 
@@ -569,14 +571,46 @@ def get_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
     stack_id = required(data, 'stack_id')
     result = fetch_all(
         '''
-        SELECT stack_title, stack_description, bg_color, border_color, cover_image FROM card_stack
+        SELECT stack_title, stack_description, bg_color, border_color, cover_image, tags FROM card_stack
         WHERE stack_id = %s AND user_id = %s
         ''',
         (stack_id, user_id)
     )
     if not result:
         raise HTTPException(status_code=404, detail='Stack not found')
+    for row in result:
+        row['tags'] = parse_tags(row.get('tags'))
     return result
+
+
+def parse_tags(stored):
+    try:
+        tags = json.loads(stored) if stored else []
+    except (TypeError, ValueError):
+        return []
+    return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+
+
+@app.post('/edittags')
+def edit_tags(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Replaces a stack's tags. Blank and repeated tags (ignoring case) are dropped."""
+    stack_id, tags = required(data, 'stack_id', 'tags')
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise HTTPException(status_code=400, detail='Tags must be a list of words')
+    clean, seen = [], set()
+    for tag in tags:
+        tag = ' '.join(tag.split())
+        if not tag or tag.lower() in seen:
+            continue
+        check_length('Tag', tag, MAX_TAG_LENGTH)
+        seen.add(tag.lower())
+        clean.append(tag)
+    if len(clean) > MAX_TAGS:
+        raise HTTPException(status_code=400, detail=f'A stack can have up to {MAX_TAGS} tags')
+    require_stack(stack_id, user_id)
+    execute('UPDATE card_stack SET tags = %s WHERE stack_id = %s AND user_id = %s',
+            (json.dumps(clean, ensure_ascii=False), stack_id, user_id))
+    return {'tags': clean}
 
 
 # Cards are shown in this order everywhere; new cards must sort after it.
@@ -823,6 +857,9 @@ def run_schema_updates():
 
     if not _column('card_stack_questions', 'card_order'):
         execute('ALTER TABLE card_stack_questions ADD COLUMN card_order INT NULL')
+
+    if not _column('card_stack', 'tags'):
+        execute('ALTER TABLE card_stack ADD COLUMN tags VARCHAR(400) NULL')
 
     if not _column('card_stack', 'cover_image'):
         execute('ALTER TABLE card_stack ADD COLUMN cover_image LONGTEXT NULL')

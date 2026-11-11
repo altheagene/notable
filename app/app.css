@@ -2302,3 +2302,137 @@ button.library-tile {
     animation: none;
   }
 }
+
+/* Editor: move buttons, tag chips, toast */
+.editor-card-tools {
+  gap: 0.25rem;
+}
+
+.editor-card-move,
+.editor-card-grip,
+.editor-card-remove {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.editor-card-move {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: #16122b;
+  font-size: 1rem;
+}
+
+.editor-card-move:hover:not(:disabled),
+.editor-card-remove:hover {
+  background: rgba(22, 18, 43, 0.07);
+}
+
+.editor-card-move:disabled {
+  color: rgba(22, 18, 43, 0.28);
+  cursor: default;
+}
+
+.editor-card-move:focus-visible {
+  outline: 2px solid #16122b;
+  outline-offset: 1px;
+}
+
+/* Keep delete apart from the reorder controls */
+.editor-card-remove {
+  margin-left: 0.6rem;
+  color: #a3302a;
+}
+
+/* Dragging needs a mouse; touch screens use the arrows */
+@media (hover: none), (pointer: coarse) {
+  .editor-card-grip {
+    display: none;
+  }
+}
+
+.editor-tag {
+  padding: 0 0.25rem 0 0.8rem;
+}
+
+.editor-tag button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: #5c5674;
+}
+
+.editor-tag button:hover {
+  background: rgba(22, 18, 43, 0.07);
+  color: #16122b;
+}
+
+.editor-tag button:focus-visible {
+  outline: 2px solid #16122b;
+  outline-offset: 0;
+}
+
+.editor-toast-region {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  z-index: 60;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 2rem);
+}
+
+.editor-toast {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.5rem 0.55rem 1rem;
+  border-radius: 12px;
+  background: #16122b;
+  color: #f6f0dc;
+  font-size: 0.92rem;
+  font-weight: 600;
+  box-shadow: 0 10px 30px rgba(22, 18, 43, 0.28);
+}
+
+.editor-toast-error {
+  background: #fff;
+  color: #16122b;
+  border: 1.5px solid #a3302a;
+}
+
+.editor-toast-error > i {
+  color: #a3302a;
+}
+
+.editor-toast button {
+  min-height: 2.25rem;
+  padding: 0 0.8rem;
+  border: 0;
+  border-radius: 8px;
+  background: #f6f0dc;
+  color: #16122b;
+  font-weight: 800;
+}
+
+.editor-toast .editor-toast-close {
+  width: 2.25rem;
+  padding: 0;
+  background: none;
+  color: inherit;
+}
+
+.editor-toast button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
