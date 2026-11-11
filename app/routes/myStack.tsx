@@ -126,14 +126,22 @@ export default function MyFlashcards(){
     )
 
     const folderElements = visibleFolders?.map((folder, index) => {
+        const count = Number(folder.stack_count ?? 0)
         return(
             <article
                 key={folder.folder_id ?? folder.folder_name}
-                className={`library-folder library-folder-${["sky", "mint", "peach", "lemon"][index % 4]}`}
+                className={`library-folder library-folder-${["rose", "violet", "orange", "blue", "green"][index % 5]}`}
             >
-                <div className="library-folder-tab" aria-hidden="true"></div>
-                <div className="library-folder-body">
+                <div className="library-folder-back" aria-hidden="true"></div>
+                {/* One page peeks out per stack, up to three */}
+                <div className={`library-folder-pages library-folder-pages-${Math.min(count, 3)}`} aria-hidden="true">
+                    {Array.from({length: Math.min(count, 3)}, (_, page) => (
+                        <span key={page} className="library-folder-page"></span>
+                    ))}
+                </div>
+                <div className="library-folder-pocket">
                     <h3>{folder.folder_name}</h3>
+                    <p>{count} {count === 1 ? "stack" : "stacks"}</p>
                 </div>
             </article>
         )
@@ -367,10 +375,10 @@ export default function MyFlashcards(){
 
             <section className="library-shelf" aria-labelledby="library-folders-heading">
                 <h2 id="library-folders-heading">My folders</h2>
-                <div className="library-shelf-row">
+                <div className="library-shelf-row library-shelf-row-folders">
                     <button type="button" className="library-folder library-folder-create" onClick={() => setShowModal(true)}>
-                        <div className="library-folder-tab" aria-hidden="true"></div>
-                        <div className="library-folder-body">
+                        <div className="library-folder-back" aria-hidden="true"></div>
+                        <div className="library-folder-pocket">
                             <span className="library-cover-plus" aria-hidden="true">
                                 <i className="bi bi-plus-lg"></i>
                             </span>

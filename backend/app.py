@@ -411,7 +411,17 @@ def create_folder(data: dict = Body(...), user_id: int = Depends(current_user)):
 
 @app.post('/getfolders')
 def get_folders(user_id: int = Depends(current_user)):
-    return {'response': fetch_all('SELECT * FROM folders WHERE user_id = %s', (user_id,))}
+    return {'response': fetch_all(
+        '''
+        SELECT f.*, COUNT(c.stack_id) AS stack_count
+        FROM folders f
+        LEFT JOIN card_stack c ON c.folder_id = f.folder_id AND c.user_id = f.user_id
+        WHERE f.user_id = %s
+        GROUP BY f.folder_id
+        ORDER BY f.folder_id
+        ''',
+        (user_id,)
+    )}
 
 
 # -------------------------- CREATE STACK ROUTES -----------------------------
