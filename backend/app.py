@@ -402,15 +402,27 @@ def ask_api(data: dict = Body(...), user_id: int = Depends(current_user)):
         "Generate flashcards for the topic: "
     )
 
-    completion = client.chat.completions.create(
-        model="meta-llama/llama-3.1-8b-instruct",
-        messages=[{'role': 'user', 'content': object_prompt + prompt}]
-    )
+    prompt = str(prompt).strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail='Type a topic to generate a stack.')
+    check_length('Topic', prompt, MAX_DESCRIPTION)
+
+    try:
+        completion = client.chat.completions.create(
+            model="meta-llama/llama-3.1-8b-instruct",
+            messages=[{'role': 'user', 'content': object_prompt + prompt}]
+        )
+    except Exception:
+        logging.exception('AI request failed')
+        raise HTTPException(status_code=502, detail="The stack generator isn't available right now. Try again in a minute.")
 
     try:
         parsed = json.loads(completion.choices[0].message.content)
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, IndexError, AttributeError):
         raise HTTPException(status_code=502, detail='The AI returned an unreadable response. Try again.')
+    cards = parsed.get('cards') if isinstance(parsed, dict) else None
+    if not isinstance(cards, list) or not cards:
+        raise HTTPException(status_code=502, detail="The AI didn't return any cards. Try a more specific topic.")
     return {'response': parsed}
 
 

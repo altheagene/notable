@@ -1,9 +1,8 @@
 import type { Route } from "./+types/home";
 import notable_logo from '../images/notable_logo.png'
-import { Link, Outlet, useLocation, Form, redirect, type ActionFunctionArgs } from "react-router";
-import { useState, useEffect, useRef } from "react";
+import { Link, NavLink, Outlet, Form, redirect, useNavigate } from "react-router";
+import { useState } from "react";
 import {API_URL} from '../config.js'
-import {motion, AnimatePresence} from 'framer-motion'
 
 
 export function meta({}: Route.MetaArgs) {
@@ -37,7 +36,6 @@ export async function loader({request} : Route.LoaderArgs){
 
 export async function action({request} : Route.ActionFunctionArgs){
     const {logout} = await import ('../sessions.server')
-    console.log('Hi')
     return logout(request)
 }
 
@@ -45,6 +43,35 @@ export default function MainApp(){
 
     const [showNav, setShowNav] = useState(false)
     const [searchQuery, setSearchQuery] = useState("")
+    const [creating, setCreating] = useState(false)
+    const navigate = useNavigate()
+
+    // "New stack" works from any page: make a blank stack and open the editor.
+    async function createStack() {
+        if (creating) return
+        setCreating(true)
+        setShowNav(false)
+        try {
+            const response = await fetch(`${API_URL}/createstack`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    stack_title: '', stack_description: '',
+                    bg_color: '#C2E2FA', border_color: '#31A1F5'
+                })
+            })
+            if (!response.ok) throw new Error()
+            const {id} = await response.json()
+            navigate(`/main/mystack/${id}`)
+        } catch {
+            alert("Couldn't create a stack. Please try again.")
+        } finally {
+            setCreating(false)
+        }
+    }
+
+    const navClass = ({isActive}: {isActive: boolean}) =>
+        `library-nav-link${isActive ? ' library-nav-link-active' : ''}`
 
     return(
         <div className="library-shell">
@@ -54,8 +81,11 @@ export default function MainApp(){
                     <button type="button" className="library-drawer-close" onClick={() => setShowNav(false)} aria-label="Close menu">
                         <i className="bi bi-x-lg"></i>
                     </button>
-                    <Link to="mystack" onClick={() => setShowNav(false)}>My Flashcards</Link>
-                    <Link to="mystack" onClick={() => setShowNav(false)}>Create Stack</Link>
+                    <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
+                    <button type="button" onClick={createStack} disabled={creating}>New stack</button>
+                    <Form method="POST">
+                        <button type="submit">Log out</button>
+                    </Form>
                 </div>
                 <div className="library-drawer-mask" onClick={() => setShowNav(false)}></div>
             </>}
@@ -84,10 +114,13 @@ export default function MainApp(){
                     />
                 </label>
                 <div className="library-nav-links">
-                    <Link to="mystack" className="library-nav-link">My Flashcards</Link>
-                    <Link to="mystack" className="library-nav-link">Create Stack</Link>
+                    <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
+                    <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
+                        <i className="bi bi-plus-lg" aria-hidden="true"></i>
+                        New stack
+                    </button>
                     <Form name="logout" method="POST">
-                        <button type="submit" className="library-nav-link library-nav-link-ghost">Logout</button>
+                        <button type="submit" className="library-nav-link library-nav-link-ghost">Log out</button>
                     </Form>
                 </div>
             </nav>

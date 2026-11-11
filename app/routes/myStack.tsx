@@ -73,6 +73,7 @@ export default function MyFlashcards(){
     const [dialog, setDialog] = useState<Dialog | null>(null)
     const aiPromptRef = useRef<HTMLInputElement>(null)
     const [isGenerating, setIsGenerating] = useState<boolean>(false)
+    const [generateError, setGenerateError] = useState<string | null>(null)
     const [openMenuId, setOpenMenuId] = useState<number | null>(null)
 
     useEffect(() => {
@@ -179,14 +180,18 @@ export default function MyFlashcards(){
         navigate(`/main/mystack/${result.id}`)
     }
 
-    async function generateAIStack(){
+    async function generateAIStack(event?: FormEvent<HTMLFormElement>){
+        event?.preventDefault()
         if(aiPromptRef.current) {
             const prompt = aiPromptRef.current.value
 
             //check if there is input in prompt
             if(prompt.trim().length <= 0){
+                setGenerateError("Type a topic first, like “photosynthesis”.")
+                aiPromptRef.current.focus()
                 return;
             }
+            setGenerateError(null)
             setIsGenerating(true)
             try {
                 const result = await post('/api/ai', {prompt: prompt})
@@ -207,7 +212,10 @@ export default function MyFlashcards(){
                 })
                 await post('/add_multiple_cards', {stack_id: created.id, cards: cards})
                 navigate(`/main/mystack/${created.id}`)
-            } catch {
+            } catch (err) {
+                setGenerateError(err instanceof Error
+                    ? err.message
+                    : "Couldn't generate that stack. Please try again.")
                 setIsGenerating(false)
             }
         }
@@ -263,6 +271,14 @@ export default function MyFlashcards(){
                     </div>
                 </Link>
                 <div className="library-cover-menu">
+                    <Link
+                        className="library-cover-kebab library-cover-edit"
+                        to={`/main/mystack/${stack.stack_id}`}
+                        aria-label={`Edit ${name}`}
+                        title="Edit"
+                    >
+                        <i className="bi bi-pencil" aria-hidden="true"></i>
+                    </Link>
                     <button
                         type="button"
                         className="library-cover-kebab"
@@ -375,29 +391,37 @@ export default function MyFlashcards(){
         <div className="library">
             {isGenerating && <Generate />}
             {renderDialog()}
+            {/* A compact bar, so your own stacks are visible on the first screen */}
             <header className="library-hero">
-                <div className="library-generator">
-                    <h1 className="library-generator-title">
+                <form className="library-generator" onSubmit={generateAIStack}>
+                    <label className="library-generator-title" htmlFor="library-topic">
                         <i className="bi bi-stars" aria-hidden="true"></i>
-                        Stack generator
-                    </h1>
-                    <p className="library-generator-lead">Get ready for a brighter study session.</p>
-                    <p className="library-generator-hint">Open a stack below, or generate a new one.</p>
+                        Generate a stack with AI
+                    </label>
                     <div className="library-generator-row">
-                        <label className="sr-only" htmlFor="library-topic">Topic to generate</label>
                         <input
                             id="library-topic"
                             ref={aiPromptRef}
+                            maxLength={LIMITS.description}
                             placeholder="Try mitosis, Spanish verbs, or algebra"
+                            aria-describedby={generateError ? "library-generate-error" : undefined}
+                            aria-invalid={generateError ? true : undefined}
+                            onChange={() => generateError && setGenerateError(null)}
                         />
-                        <button type="button" onClick={generateAIStack}>
+                        <button type="submit">
                             <i className="bi bi-stars" aria-hidden="true"></i>
                             Generate
                         </button>
                     </div>
-                </div>
+                    {generateError &&
+                        <p id="library-generate-error" className="library-generator-error" role="alert">
+                            <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                            {generateError}
+                        </p>}
+                </form>
                 <div className="library-wave" aria-hidden="true"></div>
             </header>
+            <h1 className="sr-only">My stacks</h1>
 
             {!openFolder &&
                 <section className="library-shelf" aria-labelledby="library-folders-heading">
@@ -412,7 +436,7 @@ export default function MyFlashcards(){
                                 <h3>New folder</h3>
                             </div>
                         </button>
-                        {folderElements}
+                        {folderElements ?? <FolderPlaceholders />}
                         {visibleFolders?.length === 0 && query &&
                             <p className="library-empty">No folders match that search.</p>}
                     </div>
@@ -452,13 +476,43 @@ export default function MyFlashcards(){
                         <h3>New stack</h3>
                         <p>{openFolder ? `Start a blank deck in ${openFolder.folder_name}` : "Start a blank deck"}</p>
                     </button>
-                    {stackElements}
+                    {stackElements ?? <StackPlaceholders />}
                     {visibleStacks?.length === 0 &&
                         <p className="library-empty">{stacksEmptyText}</p>}
                 </div>
             </section>
         </div>
     )
+}
+
+// ==============================PLACEHOLDERS==================================
+
+// Grey shapes in the place of folders and stacks while they load.
+function FolderPlaceholders() {
+    return <>
+        {[0, 1].map(index => (
+            <div key={index} className="library-folder library-placeholder-folder" aria-hidden="true">
+                <div className="library-folder-back"></div>
+                <div className="library-folder-pocket"></div>
+            </div>
+        ))}
+        <span className="sr-only" role="status">Loading folders…</span>
+    </>
+}
+
+function StackPlaceholders() {
+    return <>
+        {[0, 1, 2].map(index => (
+            <div key={index} className="library-cover library-cover-stack library-placeholder-stack" aria-hidden="true">
+                <div className="library-cover-plate"></div>
+                <div className="library-cover-body">
+                    <span></span>
+                    <span></span>
+                </div>
+            </div>
+        ))}
+        <span className="sr-only" role="status">Loading stacks…</span>
+    </>
 }
 
 // ==============================DIALOGS==================================
