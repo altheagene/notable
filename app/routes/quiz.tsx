@@ -1,12 +1,27 @@
 import type {Route} from './+types/home'
 import { useState, useRef, useEffect } from "react";
-import { useLoaderData, useNavigate, useParams } from "react-router";
+import { Link, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
 import {AnimatePresence, motion} from 'framer-motion'
 import '../app.css';
 
+// ?cards=12,15 studies just those cards (e.g. the ones you missed last time).
 export async function loader({request, params} : Route.LoaderArgs){
     const {backendFetch} = await import('../sessions.server')
-    return backendFetch(request, '/studystack', {stack_id : params.stackid})
+    const stack = await backendFetch(request, '/studystack', {stack_id : params.stackid})
+    const only = new URL(request.url).searchParams.get('cards')
+    if (only && /^\d+(,\d+)*$/.test(only)) {
+        const wanted = new Set(only.split(',').map(Number))
+        const subset = stack.cards.filter((card: Card) => wanted.has(card.card_id))
+        if (subset.length > 0) return {...stack, cards: subset, subset: true}
+    }
+    return {...stack, subset: false}
+}
+
+// Remount when the URL changes (e.g. "Study missed cards") so state starts fresh.
+export default function QuizRoute(){
+    const location = useLocation()
+    const params = useParams()
+    return <QuizPage key={`${params.stackid}${location.search}`} />
 }
 
 type Card = {
@@ -26,11 +41,12 @@ function formatDuration(ms: number) {
         : `${minutes}:${rest}`
 }
 
-export default function QuizPage(){
+function QuizPage(){
     const params = useParams();
     const stackId = params.stackid
     const stack = useLoaderData<typeof loader>()
     const cards: Card[] = stack.cards
+    const isSubset: boolean = stack.subset
     const navigate = useNavigate()
 
     const [currentCard, setCurrentCard] = useState<number>(0);
@@ -61,7 +77,9 @@ export default function QuizPage(){
     }
 
     function answerClick(answer: 'correct' | 'incorrect') {
-        // One mark per card: ignores repeat presses while the last card leaves.
+        // Mark only after seeing the answer, and once per card: ignores repeat
+        // presses while the last card leaves.
+        if (!isFlipped) return
         if (answerTrack.length !== currentCard || answerTrack.length >= cards.length) return
         setRightAns(answer === 'correct' ? 500 : -500)
         // Checked again against the latest marks, in case keys arrive faster
@@ -92,16 +110,19 @@ export default function QuizPage(){
         }
     }
 
-    function trackProgress(){
-        if (!track && currentCard !== answerTrack.length) {
+    // Two modes: "Test yourself" (mark each card right or wrong, get a score)
+    // and "Just review" (flip through freely, no score).
+    function setTestMode(on: boolean){
+        if (on === track) return
+        if (on && currentCard !== answerTrack.length) {
             // Cards you flipped past weren't marked, so they don't count either way:
             // go back to the first card that still needs a mark.
             showCard(answerTrack.length)
-            setNotice(`Tracking resumed at card ${answerTrack.length + 1}, the first one you haven't marked.`)
+            setNotice(`Back to card ${answerTrack.length + 1}, the first one you haven't marked yet.`)
         } else {
             setNotice(null)
         }
-        setTrack(prev => !prev)
+        setTrack(on)
     }
 
     function undo(){
@@ -126,7 +147,8 @@ export default function QuizPage(){
             // which overflowed its ~4 KB limit on stacks with photos or many cards.)
             const answers = answerTrack.map(answer => answer ? '1' : '0').join('')
             const seconds = Math.round((Date.now() - startedAt.current) / 1000)
-            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}`)
+            const only = isSubset ? `&cards=${cards.map(card => card.card_id).join(',')}` : ''
+            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}${only}`)
         }
     }, [answerTrack])
 
@@ -205,9 +227,35 @@ export default function QuizPage(){
                 onExit={() => navigate('/main/mystack')}
             /> :
             <div className="mt-[0.25rem] sm:mt-[2rem] w-full flex flex-col justify-center items-center relative gap-[0.75rem] sm:gap-[1rem]">
-                <h1 className="text-xl sm:text-2xl font-semibold text-[#f4f4f4] max-w-[800px] w-full sm:mb-[1rem]">
-                    {stack.stack_details.stack_title || "Untitled stack"}
-                </h1>
+                <div className="flex flex-wrap items-center justify-between gap-[0.75rem] max-w-[800px] w-full sm:mb-[1rem]">
+                    <div>
+                        <h1 className="text-xl sm:text-2xl font-semibold text-[#f4f4f4]">
+                            {stack.stack_details.stack_title || "Untitled stack"}
+                        </h1>
+                        {isSubset &&
+                            <p className="text-sm text-[#d9c8e0]">
+                                Studying the {cards.length} {cards.length === 1 ? "card" : "cards"} you missed ·{" "}
+                                <Link className="underline underline-offset-2 text-white" to={`/main/quiz/${stackId}`}>Study all cards</Link>
+                            </p>}
+                    </div>
+                    <div className="flex p-[3px] rounded-[10px] bg-[#3d1942] text-sm font-semibold" role="group" aria-label="Study mode">
+                        {([
+                            [true, 'Test yourself', 'Mark each card right or wrong and get a score'],
+                            [false, 'Just review', 'Flip through the cards freely, no score']
+                        ] as const).map(([value, label, hint]) => (
+                            <button
+                                key={label}
+                                type="button"
+                                aria-pressed={track === value}
+                                title={hint}
+                                onClick={() => setTestMode(value)}
+                                className={`h-[36px] px-[0.85rem] rounded-[8px] transition-colors focus-visible:outline-2 focus-visible:outline-white
+                                    ${track === value ? 'bg-white text-[#3d1942]' : 'text-[#e9dcef] hover:text-white'}`}>
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
                 {track &&
                     <div className='flex justify-between max-w-[800px] w-full font-semibold text-white' aria-live="polite">
                         <div className='flex gap-[0.5rem] items-center'>
@@ -257,22 +305,19 @@ export default function QuizPage(){
                 </div>
 
                 <div className="flex flex-wrap sm:flex-nowrap text-white justify-center items-center gap-x-[1.5rem] gap-y-[0.5rem] w-full max-w-[700px] relative">
-                    <div className='order-2 sm:order-none flex items-center justify-center sm:absolute sm:left-0 gap-[0.5rem]'>
-                        <span id="track-label">Track progress</span>
+                    <div className='flex gap-[1rem] items-center'>
+                    {track && !isFlipped ?
+                    // Test mode: see the answer before you can mark it.
+                    <>
+                        <p aria-live="polite"><span className="sr-only">Card </span>{currentCard + 1} / {cards.length}</p>
                         <button
                             type="button"
-                            role="switch"
-                            aria-checked={track}
-                            aria-labelledby="track-label"
-                            className='w-[45px] h-[16px] rounded-[10px] bg-white relative focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white'
-                            onClick={trackProgress}>
-                            <span
-                                style={{backgroundColor: track ? 'skyblue' : 'gray', right : track ? 0 : 20}}
-                                className='h-[25px] w-[25px] rounded-[15px] absolute top-[-5px]'>
-                            </span>
+                            onClick={flipIt}
+                            className="h-[50px] px-[1.5rem] rounded-[25px] bg-white text-[#3d1942] font-bold border-4 border-[#e9dcef] hover:bg-[#f6f0dc] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+                            Show answer
                         </button>
-                    </div>
-                    <div className='flex gap-[1rem] items-center'>
+                    </> :
+                    <>
                     {track ?
                     <button
                         type='button'
@@ -316,6 +361,7 @@ export default function QuizPage(){
                             quiz-nav-btn bg-white text-[gray]
                             hover:bg-[gray]"><i className='bi bi-arrow-right' aria-hidden="true"></i></button>
                     }
+                    </>}
                     </div>
                     {track &&
                         <button
@@ -330,7 +376,11 @@ export default function QuizPage(){
                     }
                 </div>
                 <p className="hidden sm:block text-sm text-[#d9c8e0]">
-                    Space to flip · {track ? "← wrong · → right · Backspace undo" : "← → to move between cards"}
+                    {!track
+                        ? "Space to flip · ← → to move between cards"
+                        : isFlipped
+                            ? "Did you get it? ← wrong · → right · Backspace undo"
+                            : "Think of the answer, then press Space to check"}
                 </p>
             </div>
             }
