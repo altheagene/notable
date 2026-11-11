@@ -680,7 +680,6 @@ button{
   }
 }
 
-
 .sr-only {
   position: absolute;
   width: 1px;
@@ -971,9 +970,6 @@ button{
 }
 
 .library-study:focus-visible,
-.library-cover-new:focus-visible,
-.library-cover-create:focus-visible,
-.library-folder-create:focus-visible,
 .library-cover-kebab:focus-visible,
 .library-cover-menu-list a:focus-visible,
 .library-cover-menu-list button:focus-visible,
@@ -1002,7 +998,7 @@ button{
 }
 
 .library-shelf {
-  padding: 3.15rem 2rem 0.5rem;
+  padding: 1.5rem 2rem 0.5rem;
 }
 
 .library-shelf h2 {
@@ -1010,42 +1006,6 @@ button{
   font-size: 1.45rem;
   letter-spacing: -0.03em;
   color: #16122b;
-}
-
-.library-shelf-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1.15rem;
-  padding-bottom: 1.75rem;
-}
-
-.library-cover {
-  background: #fff;
-  border: 1px solid rgba(22, 18, 43, 0.08);
-  border-radius: 1.35rem;
-  overflow: hidden;
-  box-shadow: 0 12px 28px rgba(22, 18, 43, 0.12);
-  text-align: left;
-  color: #16122b;
-}
-
-.library-cover-new {
-  padding: 0;
-  cursor: pointer;
-}
-
-.library-cover-create {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 13.5rem;
-  padding: 1.25rem 1rem;
-  cursor: pointer;
-  background: #faf8f3;
-  border: 1.5px dashed rgba(22, 18, 43, 0.28);
-  box-shadow: none;
-  text-align: center;
 }
 
 .library-cover-plus {
@@ -1058,289 +1018,6 @@ button{
   background: #16122b;
   color: #f6f0dc;
   font-size: 1.55rem;
-}
-
-.library-cover-create h3 {
-  margin: 0;
-  font-size: 1.02rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.library-cover-create p {
-  margin: 0.3rem 0 0;
-  color: #5c5674;
-  font-size: 0.88rem;
-}
-
-/* Folders: a back panel with a tab, white pages peeking out (one per stack, up
-   to three), and a front pocket carrying the name and count. They use the same
-   soft pastels as the stack covers, with navy ink text, so they sit quietly next
-   to the stacks. The back panel is a shade deeper than the pocket for depth. */
-.library-folder {
-  --folder: #c5e4f8;
-  --folder-soft: color-mix(in oklab, var(--folder) 86%, #16122b);
-  --tab: 0.95rem;
-  --radius: 1.45rem;
-  position: relative;
-  display: block;
-  aspect-ratio: 5 / 3;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  text-align: left;
-  color: #16122b;
-  container-type: inline-size;
-  isolation: isolate;
-  filter: drop-shadow(0 12px 18px rgba(22, 18, 43, 0.12));
-}
-
-/* Notable's palette (see @theme in this file) */
-.library-folder-sky { --folder: #c5e4f8; }
-.library-folder-mint { --folder: #c8f0e4; }
-.library-folder-peach { --folder: #ffd4c8; }
-.library-folder-lemon { --folder: #ffe9a8; }
-.library-folder-lilac { --folder: #e2d8f6; }
-
-.library-folder-back {
-  position: absolute;
-  inset: var(--tab) 0 0 0;
-  border-radius: 0 var(--radius) var(--radius) var(--radius);
-  background: linear-gradient(180deg, var(--folder-soft) 0%, var(--folder-soft) 18%, color-mix(in oklab, var(--folder-soft) 50%, var(--folder)) 100%);
-}
-
-/* The raised tab on the left, and its sloped right edge */
-.library-folder-back::before,
-.library-folder-back::after {
-  content: "";
-  position: absolute;
-  bottom: calc(100% - 2px);
-  height: calc(var(--tab) + 2px);
-  background: var(--folder-soft);
-}
-
-.library-folder-back::before {
-  left: 0;
-  width: 40%;
-  border-radius: var(--radius) 0 0 0;
-}
-
-.library-folder-back::after {
-  left: calc(40% - 1.4rem);
-  width: 2.6rem;
-  border-top-right-radius: 0.8rem;
-  transform: skewX(42deg);
-  transform-origin: bottom left;
-}
-
-.library-folder-pages {
-  position: absolute;
-  inset: calc(var(--tab) + 0.5rem) 8% 32% 8%;
-}
-
-.library-folder-page {
-  --tilt: 0deg;
-  position: absolute;
-  bottom: 0;
-  height: 88%;
-  border-radius: 0.65rem;
-  background:
-    linear-gradient(#e6e2ee, #e6e2ee) no-repeat 16% 24% / 58% 7%,
-    linear-gradient(#e6e2ee, #e6e2ee) no-repeat 16% 42% / 70% 7%,
-    linear-gradient(#e6e2ee, #e6e2ee) no-repeat 16% 60% / 46% 7%,
-    #fffdf8;
-  box-shadow: 0 2px 6px rgba(22, 18, 43, 0.12);
-  transform: translateY(var(--lift, 0)) rotate(var(--tilt));
-  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-/* One page: centred */
-.library-folder-pages-1 .library-folder-page {
-  left: 30%;
-  width: 40%;
-}
-
-/* Two pages: fanned */
-.library-folder-pages-2 .library-folder-page:nth-child(1) {
-  --tilt: -4deg;
-  left: 6%;
-  width: 42%;
-  height: 82%;
-}
-
-.library-folder-pages-2 .library-folder-page:nth-child(2) {
-  --tilt: 2deg;
-  right: 6%;
-  width: 46%;
-}
-
-/* Three pages: like the reference, the right one in front */
-.library-folder-pages-3 .library-folder-page:nth-child(1) {
-  --tilt: -4deg;
-  left: 0;
-  width: 34%;
-  height: 80%;
-}
-
-.library-folder-pages-3 .library-folder-page:nth-child(2) {
-  --tilt: 2deg;
-  left: 24%;
-  width: 30%;
-  height: 76%;
-}
-
-.library-folder-pages-3 .library-folder-page:nth-child(3) {
-  right: 0;
-  width: 42%;
-  height: 92%;
-}
-
-.library-folder-pocket {
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 50%;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  padding: 0 7cqi 6cqi;
-  border-radius: 0 0 var(--radius) var(--radius);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--folder) 70%, white) 0%, var(--folder) 45%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.6),
-    0 -10px 16px -12px rgba(22, 18, 43, 0.3);
-}
-
-.library-folder-pocket h3 {
-  margin: 0;
-  overflow: hidden;
-  font-size: clamp(1.05rem, 8.5cqi, 1.55rem);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.library-folder-pocket p {
-  margin: 0.15rem 0 0;
-  font-size: clamp(0.82rem, 5cqi, 1rem);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: #4a4466;
-}
-
-/* Phones: one folder per row, a little flatter, so names have room */
-@media (max-width: 560px) {
-  .library-shelf-row.library-shelf-row-folders {
-    grid-template-columns: 1fr;
-  }
-
-  .library-shelf-row-folders .library-folder {
-    aspect-ratio: 2 / 1;
-  }
-}
-
-/* "New folder": the same shape, drawn as an empty outline */
-.library-folder-create {
-  --folder: #faf8f3;
-  --folder-soft: #efe9dc;
-  color: #16122b;
-  cursor: pointer;
-  filter: none;
-}
-
-.library-folder-create .library-folder-back {
-  background: var(--folder-soft);
-}
-
-.library-folder-create .library-folder-pocket {
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 0.75rem;
-  padding: 0 7cqi;
-  background: var(--folder);
-  border: 1.5px dashed rgba(22, 18, 43, 0.28);
-  box-shadow: none;
-}
-
-.library-folder-create .library-cover-plus {
-  flex: none;
-  width: 2.5rem;
-  height: 2.5rem;
-  margin-bottom: 0;
-  font-size: 1.25rem;
-}
-
-.library-folder-create:hover .library-folder-pocket {
-  border-color: rgba(22, 18, 43, 0.5);
-}
-
-.library-cover-plate {
-  height: 5.4rem;
-  background-size: cover;
-  background-position: center;
-}
-
-.library-cover-stack .library-cover-plate {
-  height: auto;
-  aspect-ratio: 3 / 2;
-  border-radius: 1.35rem 1.35rem 0 0;
-}
-
-.library-cover-body {
-  padding: 0.95rem 1rem 1.1rem;
-}
-
-.library-cover-stack .library-cover-body {
-  padding: 0.7rem 0.9rem 0.85rem;
-}
-
-.library-cover-stack {
-  position: relative;
-  overflow: visible;
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.library-cover-hit {
-  display: block;
-  color: inherit;
-  border-radius: 1.35rem;
-}
-
-.library-cover-stack:hover {
-  transform: translateY(-2px);
-}
-
-.library-cover-stack .library-cover-menu {
-  position: absolute;
-  top: 0.55rem;
-  right: 0.55rem;
-}
-
-.library-cover-stack .library-cover-kebab {
-  margin: 0;
-  background: #fff;
-  box-shadow: 0 6px 14px rgba(22, 18, 43, 0.16);
-}
-
-.library-cover-body h3 {
-  margin: 0;
-  font-size: 1.02rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.library-cover-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.45rem;
-}
-
-.library-cover-head h3 {
-  flex: 1;
-  min-width: 0;
 }
 
 .library-cover-menu {
@@ -1391,12 +1068,6 @@ button{
 .library-cover-menu-list a:hover,
 .library-cover-menu-list button:hover {
   background: #f6f0dc;
-}
-
-.library-cover-body p {
-  margin: 0.3rem 0 0;
-  color: #5c5674;
-  font-size: 0.88rem;
 }
 
 .library-empty {
@@ -1474,12 +1145,6 @@ button{
   font-weight: 700;
 }
 
-@media (max-width: 1100px) {
-  .library-shelf-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 860px) {
   .library-nav-menu {
     display: inline-flex;
@@ -1502,9 +1167,6 @@ button{
     padding: 1.75rem 1.15rem 0.25rem;
   }
 
-  .library-shelf-row {
-    grid-template-columns: 1fr 1fr;
-  }
 }
 
 .editor {
@@ -2063,13 +1725,11 @@ button{
   box-shadow: 4px 4px #272626;
 }
 
-
 /* QUIZ NAVBUTTONS */
 
 .quiz-nav-btn{
   @apply 
                             h-[50px] rounded-[25px] w-[70px]
-                           hover:text-white
                             font-bold p-[0.3rem] text-xl
 }
 /* =======================ANIMATION CLASSES======================== */
@@ -2096,26 +1756,6 @@ button:active{
 }
 
 /* ---------- Library: open folders, dialogs ---------- */
-
-/* Folders are buttons that open the folder view */
-.library-folder-open {
-  cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.library-folder-open:hover {
-  transform: translateY(-3px);
-}
-
-.library-folder-open:hover .library-folder-page {
-  --lift: -5%;
-}
-
-.library-folder-open:focus-visible {
-  outline: 2px solid #16122b;
-  outline-offset: 4px;
-  border-radius: 1.45rem;
-}
 
 .library-folder-header {
   margin-bottom: 1.25rem;
@@ -2269,22 +1909,6 @@ button:active{
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .library-folder-open,
-  .library-folder-open:hover {
-    transform: none;
-    transition: none;
-  }
-
-  .library-folder-page {
-    transition: none;
-  }
-
-  .library-folder-open:hover .library-folder-page {
-    --lift: 0;
-  }
-}
-
 /* ---------- Library: compact generator, nav, placeholders ---------- */
 
 /* The generator is one compact bar so the shelves show on the first screen */
@@ -2367,74 +1991,8 @@ button:active{
   text-underline-offset: 5px;
 }
 
-/* Stack covers: a visible Edit button next to the menu, both 40px targets */
-.library-cover-stack .library-cover-menu {
-  display: flex;
-  gap: 0.35rem;
-}
-
-.library-cover-stack .library-cover-kebab {
-  width: 2.5rem;
-  height: 2.5rem;
-}
-
-.library-cover-edit {
-  font-size: 1rem;
-}
-
-.library-cover-edit:hover,
-.library-cover-stack .library-cover-kebab:hover {
-  background: #f6f0dc;
-}
-
-.library-cover-edit:focus-visible {
-  outline: 2px solid #16122b;
-  outline-offset: 3px;
-}
-
-/* Loading placeholders */
-.library-placeholder-folder,
-.library-placeholder-stack {
-  pointer-events: none;
-  animation: library-pulse 1.4s ease-in-out infinite;
-}
-
-.library-placeholder-folder {
-  --folder: #f1eef5;
-  --folder-soft: #e7e3ee;
-  filter: none;
-}
-
-.library-placeholder-stack {
-  box-shadow: none;
-}
-
-.library-placeholder-stack .library-cover-plate {
-  background: #f1eef5;
-}
-
-.library-placeholder-stack .library-cover-body span {
-  display: block;
-  height: 0.75rem;
-  width: 70%;
-  border-radius: 4px;
-  background: #ece8f2;
-}
-
-.library-placeholder-stack .library-cover-body span + span {
-  width: 35%;
-  margin-top: 0.55rem;
-}
-
 @keyframes library-pulse {
   50% { opacity: 0.55; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .library-placeholder-folder,
-  .library-placeholder-stack {
-    animation: none;
-  }
 }
 
 @media (max-width: 860px) {
@@ -2444,5 +2002,303 @@ button:active{
 
   .library-shelf:first-of-type {
     padding-top: 2rem;
+  }
+}
+
+/* ---------- Library: compact tiles for folders and stacks ---------- */
+/* Folders and stacks share one tile: a small square on the left (a tinted
+   folder icon or the stack's cover) and the name with a short meta line, so
+   many fit on screen and the two shelves read as one system. */
+
+.library-shelf h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.2rem;
+}
+
+.library-shelf-count {
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  background: #f1eef5;
+  color: #4a4466;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  gap: 0.85rem;
+  padding-bottom: 1.25rem;
+}
+
+.library-grid-folders {
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+}
+
+.library-tint-sky { --tint: #c5e4f8; }
+.library-tint-mint { --tint: #c8f0e4; }
+.library-tint-peach { --tint: #ffd4c8; }
+.library-tint-lemon { --tint: #ffe9a8; }
+.library-tint-lilac { --tint: #e2d8f6; }
+
+.library-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 5rem;
+  padding: 0.7rem;
+  border: 1px solid rgba(22, 18, 43, 0.08);
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(22, 18, 43, 0.06);
+  color: #16122b;
+  font: inherit;
+  text-align: left;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease;
+}
+
+button.library-tile {
+  cursor: pointer;
+}
+
+.library-tile:not(.library-tile-placeholder):hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 22px rgba(22, 18, 43, 0.1);
+}
+
+/* Keep an open stack menu above the tiles that follow it */
+.library-tile:has(.library-cover-menu-list) {
+  z-index: 5;
+}
+
+.library-tile:focus-visible,
+.library-tile-hit:focus-visible {
+  outline: 2px solid #16122b;
+  outline-offset: 2px;
+}
+
+.library-tile-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 0.75rem;
+  background: var(--tint, #f1eef5);
+  color: #16122b;
+  font-size: 1.2rem;
+}
+
+.library-tile-thumb {
+  flex: none;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 0.75rem;
+  background-size: cover;
+  background-position: center;
+  box-shadow: inset 0 0 0 1px rgba(22, 18, 43, 0.06);
+}
+
+.library-tile-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.library-tile-title {
+  overflow: hidden;
+  font-size: 0.98rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One line: the count stays whole and a long folder chip shortens instead */
+.library-tile-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  color: #5c5674;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.library-tile-meta > span:first-child {
+  flex: none;
+}
+
+.library-chip {
+  display: inline-block;
+  min-width: 0;
+  max-width: 9rem;
+  overflow: hidden;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  background: var(--tint, #f1eef5);
+  color: #16122b;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Folder tiles: a small fan of the covers inside */
+.library-tile-peek {
+  display: flex;
+  flex: none;
+  padding-left: 0.55rem;
+}
+
+.library-tile-peek span {
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-left: -0.55rem;
+  border: 2px solid #fff;
+  border-radius: 0.45rem;
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 1px 3px rgba(22, 18, 43, 0.18);
+}
+
+/* Stack tiles: the whole tile studies; edit and the menu sit on the right */
+.library-tile-stack {
+  padding: 0;
+}
+
+.library-tile-hit {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+  min-height: calc(5rem - 2px); /* the tile's height minus its border */
+  padding: 0.7rem 5.5rem 0.7rem 0.7rem;
+  border-radius: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+
+.library-tile-actions {
+  position: absolute;
+  top: 50%;
+  right: 0.5rem;
+  display: flex;
+  gap: 0.15rem;
+  transform: translateY(-50%);
+}
+
+.library-tile-actions .library-cover-kebab {
+  width: 2.35rem;
+  height: 2.35rem;
+  margin: 0;
+  border-radius: 0.6rem;
+  background: transparent;
+  color: #4a4466;
+  font-size: 1rem;
+}
+
+.library-tile-actions .library-cover-kebab:hover,
+.library-tile-actions .library-cover-kebab[aria-expanded="true"] {
+  background: #f6f0dc;
+  color: #16122b;
+}
+
+/* "New folder" / "New stack": same tile, dashed */
+.library-tile-create {
+  border: 1.5px dashed rgba(22, 18, 43, 0.22);
+  background: #faf8f3;
+  box-shadow: none;
+}
+
+.library-tile-create .library-tile-icon {
+  background: #16122b;
+  color: #f6f0dc;
+}
+
+.library-tile-create:hover {
+  border-color: rgba(22, 18, 43, 0.45);
+}
+
+/* Loading placeholders: the tile shape in grey */
+.library-tile-placeholder {
+  box-shadow: none;
+  animation: library-pulse 1.4s ease-in-out infinite;
+}
+
+.library-tile-placeholder .library-tile-icon,
+.library-tile-placeholder .library-tile-thumb {
+  background: #f1eef5;
+  box-shadow: none;
+}
+
+.library-tile-placeholder .library-tile-text span {
+  display: block;
+  width: 70%;
+  height: 0.7rem;
+  border-radius: 4px;
+  background: #ece8f2;
+}
+
+.library-tile-placeholder .library-tile-text span + span {
+  width: 40%;
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 560px) {
+  .library-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .library-grid-folders {
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem;
+  }
+
+  .library-grid-folders .library-tile {
+    gap: 0.6rem;
+    min-height: 4rem;
+    padding: 0.6rem;
+  }
+
+  .library-grid-folders .library-tile-icon {
+    width: 2.25rem;
+    height: 2.25rem;
+    font-size: 1rem;
+  }
+
+  .library-tile-peek {
+    display: none;
+  }
+
+  /* Phones: Edit lives in the ⋮ menu, giving titles more room */
+  .library-tile-actions .library-cover-edit {
+    display: none;
+  }
+
+  .library-tile-hit {
+    padding-right: 3.1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-tile,
+  .library-tile:not(.library-tile-placeholder):hover {
+    transform: none;
+    transition: none;
+  }
+
+  .library-tile-placeholder {
+    animation: none;
   }
 }

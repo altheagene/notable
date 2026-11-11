@@ -223,27 +223,41 @@ export default function MyFlashcards(){
 
     // ==============================ELEMENTS==================================
 
-    const folderElements = visibleFolders?.map((folder, index) => {
+    // Each folder keeps one pastel, used on its tile and on its stacks' chips.
+    function folderTint(folderId: number | null) {
+        const index = folders?.findIndex(folder => folder.folder_id === folderId) ?? -1
+        return index < 0 ? null : FOLDER_COLORS[index % FOLDER_COLORS.length]
+    }
+
+    function coverStyle(stack: Stack) {
+        return stack.cover_image
+            ? {backgroundImage: `url(${stack.cover_image})`}
+            : {backgroundColor: stack.bg_color || "#c5e4f8"}
+    }
+
+    const folderElements = visibleFolders?.map((folder) => {
         const count = folderCount(folder)
+        const inside = stacks?.filter(stack => stack.folder_id === folder.folder_id).slice(0, 3) ?? []
         return(
             <button
                 type="button"
                 key={folder.folder_id}
-                className={`library-folder library-folder-open library-folder-${FOLDER_COLORS[index % FOLDER_COLORS.length]}`}
+                className={`library-tile library-tile-folder library-tint-${folderTint(folder.folder_id)}`}
                 onClick={() => openFolderView(folder.folder_id)}
                 aria-label={`Open ${folder.folder_name}, ${plural(count, 'stack')}`}
             >
-                <div className="library-folder-back" aria-hidden="true"></div>
-                {/* One page peeks out per stack, up to three */}
-                <div className={`library-folder-pages library-folder-pages-${Math.min(count, 3)}`} aria-hidden="true">
-                    {Array.from({length: Math.min(count, 3)}, (_, page) => (
-                        <span key={page} className="library-folder-page"></span>
-                    ))}
-                </div>
-                <div className="library-folder-pocket">
-                    <h3>{folder.folder_name}</h3>
-                    <p>{plural(count, 'stack')}</p>
-                </div>
+                <span className="library-tile-icon" aria-hidden="true">
+                    <i className="bi bi-folder2"></i>
+                </span>
+                <span className="library-tile-text">
+                    <span className="library-tile-title" title={folder.folder_name}>{folder.folder_name}</span>
+                    <span className="library-tile-meta">{plural(count, 'stack')}</span>
+                </span>
+                {/* A peek at what's inside: up to three stack covers */}
+                {inside.length > 0 &&
+                    <span className="library-tile-peek" aria-hidden="true">
+                        {inside.map(stack => <span key={stack.stack_id} style={coverStyle(stack)}></span>)}
+                    </span>}
             </button>
         )
     })
@@ -251,26 +265,31 @@ export default function MyFlashcards(){
     const stackElements = visibleStacks?.map((stack) => {
         const name = stackName(stack)
         const isEmpty = Number(stack.length) === 0
+        const folder = !openFolder && stack.folder_id
+            ? folders?.find(item => item.folder_id === stack.folder_id)
+            : undefined
         return(
-            <article key={stack.stack_id} className="library-cover library-cover-stack">
+            <article key={stack.stack_id} className="library-tile library-tile-stack">
                 {/* An empty stack has nothing to study, so it opens the editor */}
                 <Link
-                    className="library-cover-hit"
+                    className="library-tile-hit"
                     to={isEmpty ? `/main/mystack/${stack.stack_id}` : `/main/quiz/${stack.stack_id}`}
                     aria-label={isEmpty ? `Add cards to ${name}` : `Study ${name}`}
                 >
-                    <div
-                        className="library-cover-plate"
-                        style={stack.cover_image
-                            ? {backgroundImage: `url(${stack.cover_image})`}
-                            : {backgroundColor: stack.bg_color || "#c5e4f8"}}
-                    ></div>
-                    <div className="library-cover-body">
-                        <h3>{name}</h3>
-                        <p>{isEmpty ? "No cards yet · Add cards" : plural(Number(stack.length), 'card')}</p>
-                    </div>
+                    <span className="library-tile-thumb" style={coverStyle(stack)} aria-hidden="true"></span>
+                    <span className="library-tile-text">
+                        <span className="library-tile-title" title={name}>{name}</span>
+                        <span className="library-tile-meta">
+                            <span>{isEmpty ? "No cards yet" : plural(Number(stack.length), 'card')}</span>
+                            {folder &&
+                                <span className={`library-chip library-tint-${folderTint(folder.folder_id)}`}>
+                                    <i className="bi bi-folder2" aria-hidden="true"></i>{" "}
+                                    {folder.folder_name}
+                                </span>}
+                        </span>
+                    </span>
                 </Link>
-                <div className="library-cover-menu">
+                <div className="library-cover-menu library-tile-actions">
                     <Link
                         className="library-cover-kebab library-cover-edit"
                         to={`/main/mystack/${stack.stack_id}`}
@@ -425,16 +444,18 @@ export default function MyFlashcards(){
 
             {!openFolder &&
                 <section className="library-shelf" aria-labelledby="library-folders-heading">
-                    <h2 id="library-folders-heading">My folders</h2>
-                    <div className="library-shelf-row library-shelf-row-folders">
-                        <button type="button" className="library-folder library-folder-create" onClick={() => setDialog({kind: 'newFolder'})}>
-                            <div className="library-folder-back" aria-hidden="true"></div>
-                            <div className="library-folder-pocket">
-                                <span className="library-cover-plus" aria-hidden="true">
-                                    <i className="bi bi-plus-lg"></i>
-                                </span>
-                                <h3>New folder</h3>
-                            </div>
+                    <h2 id="library-folders-heading">
+                        My folders
+                        {folders && <span className="library-shelf-count">{folders.length}</span>}
+                    </h2>
+                    <div className="library-grid library-grid-folders">
+                        <button type="button" className="library-tile library-tile-create" onClick={() => setDialog({kind: 'newFolder'})}>
+                            <span className="library-tile-icon" aria-hidden="true">
+                                <i className="bi bi-folder-plus"></i>
+                            </span>
+                            <span className="library-tile-text">
+                                <span className="library-tile-title">New folder</span>
+                            </span>
                         </button>
                         {folderElements ?? <FolderPlaceholders />}
                         {visibleFolders?.length === 0 && query &&
@@ -467,14 +488,21 @@ export default function MyFlashcards(){
                             </div>
                         </div>
                     </div> :
-                    <h2 id="library-stacks-heading" tabIndex={-1}>My stacks</h2>}
-                <div className="library-shelf-row">
-                    <button type="button" className="library-cover library-cover-create" onClick={createNewStack}>
-                        <span className="library-cover-plus" aria-hidden="true">
+                    <h2 id="library-stacks-heading" tabIndex={-1}>
+                        My stacks
+                        {stacks && <span className="library-shelf-count">{stacks.length}</span>}
+                    </h2>}
+                <div className="library-grid">
+                    <button type="button" className="library-tile library-tile-create" onClick={createNewStack}>
+                        <span className="library-tile-icon" aria-hidden="true">
                             <i className="bi bi-plus-lg"></i>
                         </span>
-                        <h3>New stack</h3>
-                        <p>{openFolder ? `Start a blank deck in ${openFolder.folder_name}` : "Start a blank deck"}</p>
+                        <span className="library-tile-text">
+                            <span className="library-tile-title">New stack</span>
+                            <span className="library-tile-meta">
+                                {openFolder ? `Blank deck in ${openFolder.folder_name}` : "Start a blank deck"}
+                            </span>
+                        </span>
                     </button>
                     {stackElements ?? <StackPlaceholders />}
                     {visibleStacks?.length === 0 &&
@@ -490,10 +518,10 @@ export default function MyFlashcards(){
 // Grey shapes in the place of folders and stacks while they load.
 function FolderPlaceholders() {
     return <>
-        {[0, 1].map(index => (
-            <div key={index} className="library-folder library-placeholder-folder" aria-hidden="true">
-                <div className="library-folder-back"></div>
-                <div className="library-folder-pocket"></div>
+        {[0, 1, 2].map(index => (
+            <div key={index} className="library-tile library-tile-placeholder" aria-hidden="true">
+                <span className="library-tile-icon"></span>
+                <span className="library-tile-text"><span></span><span></span></span>
             </div>
         ))}
         <span className="sr-only" role="status">Loading folders…</span>
@@ -502,13 +530,10 @@ function FolderPlaceholders() {
 
 function StackPlaceholders() {
     return <>
-        {[0, 1, 2].map(index => (
-            <div key={index} className="library-cover library-cover-stack library-placeholder-stack" aria-hidden="true">
-                <div className="library-cover-plate"></div>
-                <div className="library-cover-body">
-                    <span></span>
-                    <span></span>
-                </div>
+        {[0, 1, 2, 3, 4].map(index => (
+            <div key={index} className="library-tile library-tile-placeholder" aria-hidden="true">
+                <span className="library-tile-thumb"></span>
+                <span className="library-tile-text"><span></span><span></span></span>
             </div>
         ))}
         <span className="sr-only" role="status">Loading stacks…</span>
