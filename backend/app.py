@@ -1,58 +1,206 @@
+import base64
+import hashlib
+import hmac
 import json
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from dotenv import load_dotenv
-from openai import OpenAI
+import logging
 import os
-import mysql.connector
+import secrets
 import smtplib
-import random
+import time
+from contextlib import asynccontextmanager
 from email.mime.text import MIMEText
-import redis
-from flask_cors import CORS
 
-load_dotenv()
+import redis
+from dotenv import load_dotenv
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from openai import OpenAI
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
+
+import db  # noqa: E402  (reads its settings from the environment loaded above)
+from db import execute, execute_many, fetch_all, fetch_one, transaction  # noqa: E402
+from media import (  # noqa: E402
+    CONTENT_TYPES, delete_media, media_path, normalize_image_value, save_data_url
+)
+
+log = logging.getLogger('notable')
+
+
+def require_env(name):
+    value = os.getenv(name)
+    if not value:
+        raise RuntimeError(f'Missing required environment variable {name} (see backend/.env.example)')
+    return value
+
+
 API_KEY = os.getenv('OPENROUTER_API_KEY')
 client = OpenAI(api_key=API_KEY, base_url='https://openrouter.ai/api/v1')
-completion = client.chat.completions.create(
-    model="meta-llama/llama-3.1-8b-instruct",
-    messages=[{'role': 'user', 'content': 'Hello AI!'}]
-)
 
-print(completion.choices[0].message.content)
-
-app = FastAPI()
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=['http://localhost:5173'],
-    allow_credentials = True,
-    allow_methods=['*'],
-    allow_headers=['*']
-)
-
-database = 'notable_db'
+# Signs the auth tokens handed to the frontend server. Rotating it logs everyone out.
+SECRET_KEY = require_env('SECRET_KEY').encode()
+TOKEN_TTL_SECONDS = 60 * 60 * 24
 
 r = redis.Redis(
-    host='localhost',
-    port = 6379,
-    db = 0,
-    decode_responses = True
+    host=os.getenv('REDIS_HOST', 'localhost'),
+    port=int(os.getenv('REDIS_PORT', '6379')),
+    db=0,
+    decode_responses=True
 )
 
+
+@asynccontextmanager
+async def lifespan(app):
+    run_schema_updates()
+    yield
+
+
+# The browser never talks to this API directly: every request is proxied by the
+# React Router server, which attaches the user's token. So no CORS is needed.
+#
+# Handlers are plain `def` (not `async def`) on purpose: the database, Redis and
+# OpenAI clients all block, and FastAPI runs sync handlers in a thread pool so
+# one slow call doesn't stall every other request.
+app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    log.exception('Unhandled error on %s', request.url.path)
+    return JSONResponse(status_code=500, content={'detail': 'Internal server error'})
+
+
+def required(data: dict, *names):
+    """Pull required fields out of a JSON body, or answer 400 naming the missing ones."""
+    missing = [name for name in names if name not in data]
+    if missing:
+        raise HTTPException(status_code=400, detail=f'Missing field(s): {", ".join(missing)}')
+    values = tuple(data[name] for name in names)
+    return values[0] if len(values) == 1 else values
+
+
+# Longest text each field can hold. Keep in sync with LIMITS in app/config.js.
+MAX_TITLE = 60          # card_stack.stack_title VARCHAR(60)
+MAX_DESCRIPTION = 200   # card_stack.stack_description VARCHAR(200)
+MAX_CARD_TEXT = 5000    # card_stack_questions.question / answer (TEXT)
+
+
+def check_length(label, value, limit):
+    if value is not None and len(str(value)) > limit:
+        raise HTTPException(status_code=400, detail=f'{label} is too long (max {limit} characters)')
+
+
+# ------------------------------- AUTH HELPERS -------------------------------- #
+# ============================================================================== #
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+def _unb64(data: str) -> bytes:
+    return base64.urlsafe_b64decode(data + '=' * (-len(data) % 4))
+
+
+def issue_token(user_id: int) -> str:
+    payload = f'{user_id}.{int(time.time()) + TOKEN_TTL_SECONDS}'
+    signature = hmac.new(SECRET_KEY, payload.encode(), hashlib.sha256).digest()
+    return f'{_b64(payload.encode())}.{_b64(signature)}'
+
+
+def read_token(token: str):
+    try:
+        payload_b64, signature_b64 = token.split('.')
+        payload = _unb64(payload_b64)
+        expected = hmac.new(SECRET_KEY, payload, hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _unb64(signature_b64)):
+            return None
+        user_id, expires = payload.decode().split('.')
+        if int(expires) < time.time():
+            return None
+        return int(user_id)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def current_user(authorization: str = Header(default='')) -> int:
+    scheme, _, token = authorization.partition(' ')
+    user_id = read_token(token) if scheme.lower() == 'bearer' else None
+    if user_id is None:
+        raise HTTPException(status_code=401, detail='Not authenticated')
+    return user_id
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+    return f'scrypt${_b64(salt)}${_b64(digest)}'
+
+
+def verify_password(password: str, stored: str) -> bool:
+    if not stored:
+        return False
+    if stored.startswith('scrypt$'):
+        _, salt, digest = stored.split('$')
+        candidate = hashlib.scrypt(password.encode(), salt=_unb64(salt), n=2**14, r=8, p=1)
+        return hmac.compare_digest(candidate, _unb64(digest))
+    # Accounts created before hashing was added still hold plain text.
+    # They are re-hashed on their next successful login.
+    return hmac.compare_digest(password.encode(), stored.encode())
+
+
+def require_stack(stack_id, user_id):
+    if not fetch_one(
+        'SELECT stack_id FROM card_stack WHERE stack_id = %s AND user_id = %s',
+        (stack_id, user_id)
+    ):
+        raise HTTPException(status_code=404, detail='Stack not found')
+
+
+def require_card(card_id, user_id):
+    if not fetch_one(
+        '''
+        SELECT cq.card_id FROM card_stack_questions cq
+        JOIN card_stack c ON c.stack_id = cq.stack_id
+        WHERE cq.card_id = %s AND c.user_id = %s
+        ''',
+        (card_id, user_id)
+    ):
+        raise HTTPException(status_code=404, detail='Card not found')
+
+
+def rate_limited(key, limit, window_seconds) -> bool:
+    """Count one attempt against `key`; True once `limit` is exceeded in the window."""
+    try:
+        attempts = r.incr(key)
+        if attempts == 1:
+            r.expire(key, window_seconds)
+        return attempts > limit
+    except redis.RedisError as e:
+        log.warning('Rate limiting unavailable (Redis): %s', e)
+        return False
 
 
 # ---------------------------LOGIN/REGISTER ROUTES------------------------------#
 # ==============================================================================#
 
+OTP_DIGITS = 6
+OTP_TTL_SECONDS = 300
+OTP_MAX_ATTEMPTS = 5
+VERIFIED_EMAIL_TTL_SECONDS = 1800
+
+
 def generate_otp():
-    return str(random.randint(10000, 99999))
+    return f'{secrets.randbelow(10 ** OTP_DIGITS):0{OTP_DIGITS}d}'
+
 
 def store_otp(to_email, otp):
-    r.set(f'otp:{to_email}', otp, ex=300)
+    r.set(f'otp:{to_email}', otp, ex=OTP_TTL_SECONDS)
+    r.delete(f'otp_attempts:{to_email}')
+
 
 def send_email(to_email, otp):
-    my_email = 'medaleon2026@gmail.com'
-    my_password = 'fcjp clcy iqzl klhd'
+    my_email = require_env('SMTP_EMAIL')
+    my_password = require_env('SMTP_PASSWORD')
 
     message = MIMEText(f'Your Verification code is : {otp}')
     message['Subject'] = 'Verification code for Notable'
@@ -63,582 +211,548 @@ def send_email(to_email, otp):
         server.login(my_email, my_password)
         server.send_message(message)
 
-@app.post('/register')
-async def register(request:Request):
-    data = await request.json()
-    email = data['email']
-    otp = generate_otp()
 
-    send_email(email, otp)
+def normalize_email(email) -> str:
+    return str(email or '').strip().lower()
+
+
+@app.post('/register')
+def register(data: dict = Body(...)):
+    email = normalize_email(data.get('email'))
+    if not email:
+        return {'success': False}
+
+    # One code per minute per address, so the endpoint can't be used to spam inboxes.
+    if not r.set(f'otp_cooldown:{email}', 1, ex=60, nx=True):
+        return {'success': False, 'error': 'Please wait a minute before requesting another code.'}
+
+    if fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)):
+        return {'success': False}
+
+    otp = generate_otp()
     store_otp(email, otp)
-    
-    return {'success' : True}
+    send_email(email, otp)
+
+    return {'success': True}
+
 
 @app.post('/verifyemail')
-async def verifyemail(request:Request):
-    data = await request.json()
-    email = data['email']
-    user_otp = data['code']
-    stored_otp = r.get(f'otp:{email}')
-    print(stored_otp)
-    print(user_otp)
+def verifyemail(data: dict = Body(...)):
+    email = normalize_email(data.get('email'))
+    user_otp = str(data.get('code', ''))
 
-    if(stored_otp == user_otp):
+    stored_otp = r.get(f'otp:{email}')
+    if stored_otp is None:
+        return {'success': False}
+
+    if rate_limited(f'otp_attempts:{email}', OTP_MAX_ATTEMPTS, OTP_TTL_SECONDS):
+        # Too many guesses: burn the code so a new one has to be requested.
         r.delete(f'otp:{email}')
-        return {'success' : True}
-    else:
-        return {'success' : False}
+        return {'success': False, 'error': 'Too many attempts. Request a new code.'}
+
+    if hmac.compare_digest(stored_otp, user_otp):
+        r.delete(f'otp:{email}', f'otp_attempts:{email}')
+        r.set(f'verified_email:{email}', 1, ex=VERIFIED_EMAIL_TTL_SECONDS)
+        return {'success': True}
+    return {'success': False}
+
 
 @app.post('/checkemail')
-async def check_email(request : Request):
-    data = await request.json()
-    email = data['email']
-    sql = f'''
-        SELECT * FROM users 
-        WHERE email = %s
-    '''
+def check_email(data: dict = Body(...)):
+    email = normalize_email(data.get('email'))
+    return {'exists': fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)) is not None}
 
-    result = getprocess(sql, [email])
-
-    return {'exists' : len(result) > 0}
 
 @app.post('/checkusername')
-async def check_username(request : Request):
-    data = await request.json()
-    username = data['username']
+def check_username(data: dict = Body(...)):
+    username = data.get('username')
+    return {'exists': fetch_one('SELECT user_id FROM users WHERE username = %s', (username,)) is not None}
 
-    sql = f'''
-        SELECT username from users
-        WHERE username = %s
-    '''
-
-    results = getprocess(sql, [username])
-
-    return {'exists': len(results) > 0}
 
 @app.post('/createaccount')
-async def create_account(request : Request):
-    data = await request.json()
-    keyvalue = dict(data)
-    print(keyvalue)
-    keys = list(keyvalue.keys())
-    values = list(keyvalue.values())
-    placeholders = ['%s']*len(keys)
-    stringifiedph = ','.join(placeholders)
-    print(f'{len(stringifiedph)} hellow' )
+def create_account(data: dict = Body(...)):
+    email = normalize_email(data.get('email'))
+    username = str(data.get('username') or '').strip()
+    password = str(data.get('user_password') or '')
 
-    sql = f'''
-            INSERT into users
+    if not r.get(f'verified_email:{email}'):
+        raise HTTPException(status_code=403, detail='Email address has not been verified')
+    if not username or len(password) < 8:
+        raise HTTPException(status_code=400, detail='Username and a password of at least 8 characters are required')
+
+    with transaction() as cur:
+        cur.execute('SELECT user_id FROM users WHERE username = %s OR email = %s FOR UPDATE', (username, email))
+        if cur.fetchall():
+            raise HTTPException(status_code=409, detail='Username or email already in use')
+
+        # The account type is decided here, never by the client.
+        cur.execute("SELECT category_id FROM user_categories WHERE category_name = 'end_users'")
+        category = cur.fetchone()
+        if not category:
+            raise HTTPException(status_code=500, detail='User category missing')
+
+        cur.execute(
+            '''
+            INSERT INTO users
             (category_id, birthday, first_name, last_name, gender, email, username, user_password)
-            values ({stringifiedph})
-        '''
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ''',
+            (
+                category['category_id'],
+                data.get('birthday'),
+                data.get('firstName'),
+                data.get('lastName'),
+                data.get('gender'),
+                email,
+                username,
+                hash_password(password),
+            )
+        )
+    r.delete(f'verified_email:{email}')
 
-    result = postprocess(sql, values)
+    return True
 
-    return result
-
-@app.get('/get_enduser_categ_id')
-def get_enduser_categ_id():
-    sql = f'''
-            SELECT category_id as id from user_categories
-            WHERE category_name = 'end_users'
-        '''
-    result= getprocess(sql, [])
-
-    return result
 
 @app.post('/verifylogin')
-async def verify_login(request : Request):
-    data = await request.json()
-    username = data['username']
-    user_password = data['user_password']
+def verify_login(data: dict = Body(...)):
+    username = str(data.get('username') or '')
+    user_password = str(data.get('user_password') or '')
 
-    username_sql = f'''
-        SELECT * from users
-        WHERE username = %s
-    '''
+    if rate_limited(f'login_attempts:{username}', 10, 900):
+        raise HTTPException(status_code=429, detail='Too many login attempts. Try again later.')
 
-    username_exists = getprocess(username_sql, [username])
-    if (len(username_exists) == 0):
-        return {'username_exists' : False, 'correct_password' : False}
+    user = fetch_one('SELECT user_id, user_password FROM users WHERE username = %s', (username,))
 
-    password_sql = f'''
-        SELECT * FROM users
-        WHERE username = %s AND user_password = %s
-    '''
+    if not user or not verify_password(user_password, user['user_password']):
+        return {'correct_password': False}
 
-    correct_password = getprocess(password_sql, [username, user_password])
-    print(correct_password[0]['user_id'])
-    # print('hi')
-    # session['user_id'] = correct_password[0]['user_id']
-    # user = session.get('user_id')
+    if not user['user_password'].startswith('scrypt$'):
+        execute(
+            'UPDATE users SET user_password = %s WHERE user_id = %s',
+            (hash_password(user_password), user['user_id'])
+        )
 
-    # print("Session contents:", dict(session))
-
-    return {'username_exists' : True, 'correct_password' : len(correct_password) > 0, 'user_id' : correct_password[0]['user_id']}
+    return {
+        'correct_password': True,
+        'user_id': user['user_id'],
+        'token': issue_token(user['user_id']),
+    }
 
 
 # -------------------------CREATE FOLDER/ MY STACKS  ROUTES---------------------------#
 # ==============================================================================#
 
 @app.post('/api/ai')
-async def ask_api(request : Request):
-    data = await request.json()
-    prompt = data['prompt']
+def ask_api(data: dict = Body(...), user_id: int = Depends(current_user)):
+    prompt = required(data, 'prompt')
     object_prompt = (
-    "STRICTLY reply in valid JSON only. "
-    "The JSON must have the following top-level keys: "
-    "`stackTitle` (string), `stackDescription` (string), `cards` (array of objects). "
-    "Each object in `cards` must have exactly two string keys: `question` and `answer`. "
-    "Do not include any text outside the JSON. "
-    "Generate flashcards for the topic: "
-)
+        "STRICTLY reply in valid JSON only. "
+        "The JSON must have the following top-level keys: "
+        "`stackTitle` (string), `stackDescription` (string), `cards` (array of objects). "
+        "Each object in `cards` must have exactly two string keys: `question` and `answer`. "
+        "Do not include any text outside the JSON. "
+        "Generate flashcards for the topic: "
+    )
 
     completion = client.chat.completions.create(
         model="meta-llama/llama-3.1-8b-instruct",
         messages=[{'role': 'user', 'content': object_prompt + prompt}]
     )
 
-    response = completion.choices[0].message.content
-    json_str = json.loads(response)
-    return {'response' : json_str}
+    try:
+        parsed = json.loads(completion.choices[0].message.content)
+    except (json.JSONDecodeError, TypeError):
+        raise HTTPException(status_code=502, detail='The AI returned an unreadable response. Try again.')
+    return {'response': parsed}
+
 
 @app.post('/getstacks')
-async def get_stacks(request : Request):
-    data = await request.json()
-    user_id = data['user_id']
-
-    sql = f'''
+def get_stacks(user_id: int = Depends(current_user)):
+    return fetch_all(
+        '''
         SELECT c.*, COUNT(cq.card_id) as length
         FROM card_stack c
-        JOIN card_stack_questions cq on cq.stack_id = c.stack_id
-        WHERE user_id = %s
+        LEFT JOIN card_stack_questions cq on cq.stack_id = c.stack_id
+        WHERE c.user_id = %s
         GROUP BY c.stack_id
-    '''
+        ''',
+        (user_id,)
+    )
 
-    result = getprocess(sql, [user_id])
-
-    return result
 
 @app.post('/deletestack')
-async def delete_stack(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
-    user_id = data['user_id']
+def delete_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id = required(data, 'stack_id')
+    with transaction() as cur:
+        cur.execute(
+            'SELECT cover_image FROM card_stack WHERE stack_id = %s AND user_id = %s FOR UPDATE',
+            (stack_id, user_id)
+        )
+        stack = cur.fetchone()
+        if not stack:
+            raise HTTPException(status_code=404, detail='Stack not found')
+        cur.execute('SELECT image FROM card_stack_questions WHERE stack_id = %s AND image IS NOT NULL', (stack_id,))
+        images = [row['image'] for row in cur.fetchall()]
+        # Cards go with it via ON DELETE CASCADE (see run_schema_updates).
+        cur.execute('DELETE FROM card_stack WHERE stack_id = %s', (stack_id,))
+    delete_media(stack['cover_image'], *images)
+    return True
 
-    sql=f'''
-
-        DELETE from card_stack_questions
-        WHERE stack_id = %s
-    '''
-
-    postprocess(sql, [stack_id])
-
-    sql = f'''
-        DELETE FROM card_stack
-        WHERE stack_id = %s AND user_id = %s
-    '''
-
-    result = postprocess(sql, [stack_id, user_id])
-
-    return result
 
 @app.post('/createfolder')
-async def create_folder(request : Request):
-    data = await request.json()
-    user_id = data['user_id']
-    print(user_id)
-    folder_name = data['folder_name']
-    folder_description = data['folder_description']
+def create_folder(data: dict = Body(...), user_id: int = Depends(current_user)):
+    folder_name, folder_description = required(data, 'folder_name', 'folder_description')
+    execute(
+        'INSERT INTO folders (user_id, folder_name, folder_description) VALUES (%s, %s, %s)',
+        (user_id, folder_name, folder_description)
+    )
+    return {'success': True}
 
-    sql = f'''
-            INSERT INTO folders
-            (user_id, folder_name, folder_description)
-            VALUES ( %s, %s, %s)
-        '''
-    result = postprocess(sql, [user_id, folder_name, folder_description])
-
-    return {'success' : result}
 
 @app.post('/getfolders')
-async def get_folders(request : Request):
-    data = await request.json()
-    user_id = data['user_id']
+def get_folders(user_id: int = Depends(current_user)):
+    return {'response': fetch_all('SELECT * FROM folders WHERE user_id = %s', (user_id,))}
 
-    sql = f'''
-        SELECT * from folders
-        WHERE user_id = %s
-    '''
-
-    result = getprocess(sql, [user_id])
-
-    return {'response': result}
 
 # -------------------------- CREATE STACK ROUTES -----------------------------
 # ============================================================================
 
 @app.post('/editstack')
-async def edit_stack(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
-    title = data['title']
-    description = data['description']
+def edit_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id, title, description = required(data, 'stack_id', 'title', 'description')
+    check_length('Title', title, MAX_TITLE)
+    check_length('Description', description, MAX_DESCRIPTION)
+    require_stack(stack_id, user_id)
+    execute(
+        'UPDATE card_stack SET stack_title = %s, stack_description = %s WHERE stack_id = %s AND user_id = %s',
+        (title, description, stack_id, user_id)
+    )
+    return {'updated': True}
 
-    # find if this stack already exists in database
-    sql = f'''
-        SELECT * from card_stack
-        WHERE stack_id = %s
-    '''
-
-    stack_exists = getprocess(sql, [stack_id])
-    print(stack_exists, stack_id)
-    if stack_exists:
-        sql = f'''
-            UPDATE card_stack
-            SET stack_title = %s , stack_description = %s
-            WHERE stack_id = %s
-        '''
-
-        result = postprocess(sql, [title, description, stack_id])
-
-        return {'updated' : result}
-    return {'exists' : False}
 
 @app.post("/createstack")
-async def save_stack(request : Request):
-
-    data = await request.json()
-    user_id = data['user_id']
-    stack_title = data['stack_title']
-    stack_description = data['stack_description']
-    bg_color = data['bg_color']
-    border_color = data['border_color']
-
-    sql = f'''
-        INSERT into card_stack
+def save_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_title, stack_description, bg_color, border_color = required(
+        data, 'stack_title', 'stack_description', 'bg_color', 'border_color'
+    )
+    check_length('Title', stack_title, MAX_TITLE)
+    check_length('Description', stack_description, MAX_DESCRIPTION)
+    _, stack_id = execute(
+        '''
+        INSERT INTO card_stack
         (stack_title, stack_description, user_id, bg_color, border_color)
-        VALUES (%s , %s, %s, %s, %s)
-    '''
+        VALUES (%s, %s, %s, %s, %s)
+        ''',
+        (stack_title, stack_description, user_id, bg_color, border_color)
+    )
+    return {'id': stack_id}
 
-    result = postprocess(sql, [stack_title, stack_description, user_id, bg_color, border_color])
-    
-    #fetch and return the most recent addition
-    sql = f'''
-        SELECT stack_id from card_stack
-        WHERE user_id = %s
-        ORDER by stack_id DESC
-        LIMIT 1
-    '''
-
-    result = getprocess(sql, [user_id])
-
-    return {'id' : result[0]['stack_id']}
 
 @app.post('/getstack')
-async def get_stack(request : Request):
-    try:
-        data = await request.json()
-        stack_id = data['stack_id']
-        user_id = data['user_id']
-
-        sql = f'''
-            SELECT stack_title, stack_description, bg_color, border_color, cover_image FROM card_stack
-            WHERE stack_id = %s AND user_id  = %s
+def get_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id = required(data, 'stack_id')
+    result = fetch_all(
         '''
+        SELECT stack_title, stack_description, bg_color, border_color, cover_image FROM card_stack
+        WHERE stack_id = %s AND user_id = %s
+        ''',
+        (stack_id, user_id)
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail='Stack not found')
+    return result
 
-        result = getprocess(sql, [stack_id, user_id])
 
-        return result
-    except Exception as e:
-        print(e)
+# Cards are shown in this order everywhere; new cards must sort after it.
+CARD_ORDER = 'ORDER BY COALESCE(card_order, card_id), card_id'
+
 
 @app.post('/add_multiple_cards')
-async def add_multiple_cards(request : Request):
-    try:
-        data = await request.json()
-        cards = data['cards']
-        stack_id = data['stack_id']
-        values: list = []
+def add_multiple_cards(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id, cards = required(data, 'stack_id', 'cards')
+    require_stack(stack_id, user_id)
 
-        for card in cards:
-            row = (stack_id, card['question'], card['answer'])
-            values.append(row)
-    
-        
-        sql = f'''
-                INSERT INTO card_stack_questions
-                (stack_id, question, answer)
-                VALUES (%s, %s, %s)
-            '''
-        
-        bulkpostprocess(sql, values)
-        
-        return {'success' : True}
-    except Exception as e:
-        print(e)
-        return {'success' : False}
-    
+    rows = []
+    for index, card in enumerate(cards):
+        if not isinstance(card, dict) or 'question' not in card or 'answer' not in card:
+            raise HTTPException(status_code=400, detail='Each card needs a question and an answer')
+        check_length('Question', card['question'], MAX_CARD_TEXT)
+        check_length('Answer', card['answer'], MAX_CARD_TEXT)
+        rows.append((stack_id, card['question'], card['answer'], index))
 
-@app.post('/addcard')
-async def add_card(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
-    user_id = data['user_id']
-
-    next_row = getprocess(
-        '''
-        SELECT COALESCE(MAX(card_order), -1) + 1 AS next_order
-        FROM card_stack_questions
-        WHERE stack_id = %s
-        ''',
-        [stack_id]
-    )
-    next_order = next_row[0]['next_order'] if next_row else 0
-
-    sql = f'''
-        INSERT INTO card_stack_questions
-        (stack_id, card_order)
-        VALUES (%s, %s)
-    '''
-
-    result = postprocess(sql, [stack_id, next_order])
-
-    sql = f'''
-        SELECT card_id FROM card_stack_questions
-        WHERE stack_id = %s
-        ORDER BY card_id DESC
-        LIMIT 1
-    '''
-    result = getprocess(sql, [stack_id])
-    print(result)
-
-    return {'card_id' : result[0]['card_id']}
-
-@app.post('/editcard')
-async def edit_card(request : Request):
-    data = await request.json()
-    card_id = data['card_id']
-    field = data['type']
-    value = data['value']
-
-    if field not in ('question', 'answer', 'image'):
-        return {'success': False}
-
-    sql = f'''
-        UPDATE card_stack_questions
-        SET `{field}` = %s 
-        WHERE card_id = %s
-    '''
-
-    result = postprocess(sql, [value, card_id])
-
-    return {'success' : result}
-
-@app.post('/edit_color')
-async def edit_color(request : Request):
-    data = await request.json()
-    bg_color = data['bg_color']
-    border_color = data['border_color']
-    stack_id = data['stack_id']
-
-    sql = f'''
-        UPDATE card_stack
-        SET  bg_color = %s, border_color = %s, cover_image = NULL
-        WHERE stack_id = %s
-    '''
-
-    result = postprocess(sql, [bg_color, border_color, stack_id])
-
-    return result
-
-@app.post('/edit_cover')
-async def edit_cover(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
-    cover_image = data['cover_image']
-
-    result = postprocess(
-        '''
-        UPDATE card_stack
-        SET cover_image = %s
-        WHERE stack_id = %s
-        ''',
-        [cover_image, stack_id]
-    )
-
-    return {'success': result}
-
-@app.post('/getcards')
-async def get_cards(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
-
-    sql = f'''
-        SELECT * FROM card_stack_questions
-        WHERE stack_id = %s
-        ORDER BY COALESCE(card_order, card_id), card_id
-    '''
-
-    result = getprocess(sql, [stack_id])
-
-    return result
-
-@app.post('/reordercards')
-async def reorder_cards(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
-    card_ids = data['card_ids']
-
-    for index, card_id in enumerate(card_ids):
-        postprocess(
-            '''
-            UPDATE card_stack_questions
-            SET card_order = %s
-            WHERE card_id = %s AND stack_id = %s
-            ''',
-            [index, card_id, stack_id]
+    if rows:
+        execute_many(
+            'INSERT INTO card_stack_questions (stack_id, question, answer, card_order) VALUES (%s, %s, %s, %s)',
+            rows
         )
-
     return {'success': True}
 
+
+@app.post('/addcard')
+def add_card(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id = required(data, 'stack_id')
+
+    with transaction() as cur:
+        # Lock the stack row so two quick "add card" clicks can't get the same position.
+        cur.execute(
+            'SELECT stack_id FROM card_stack WHERE stack_id = %s AND user_id = %s FOR UPDATE',
+            (stack_id, user_id)
+        )
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail='Stack not found')
+
+        cur.execute(
+            '''
+            SELECT COALESCE(MAX(COALESCE(card_order, card_id)), -1) + 1 AS next_order
+            FROM card_stack_questions
+            WHERE stack_id = %s
+            ''',
+            (stack_id,)
+        )
+        next_order = cur.fetchone()['next_order']
+        cur.execute(
+            'INSERT INTO card_stack_questions (stack_id, card_order) VALUES (%s, %s)',
+            (stack_id, next_order)
+        )
+        card_id = cur.lastrowid
+
+    return {'card_id': card_id}
+
+
+@app.post('/editcard')
+def edit_card(data: dict = Body(...), user_id: int = Depends(current_user)):
+    card_id, field, value = required(data, 'card_id', 'type', 'value')
+
+    if field not in ('question', 'answer', 'image'):
+        raise HTTPException(status_code=400, detail='type must be question, answer or image')
+    require_card(card_id, user_id)
+
+    if field == 'image':
+        image_url = replace_image(
+            'SELECT image AS old FROM card_stack_questions WHERE card_id = %s FOR UPDATE',
+            'UPDATE card_stack_questions SET image = %s WHERE card_id = %s',
+            card_id, value
+        )
+        return {'success': True, 'value': image_url}
+
+    check_length(field.capitalize(), value, MAX_CARD_TEXT)
+    # `field` is one of the column names checked above, never raw input.
+    execute(f'UPDATE card_stack_questions SET `{field}` = %s WHERE card_id = %s', (value, card_id))
+    return {'success': True}
+
+
+def replace_image(select_old_sql, update_sql, row_id, value):
+    """Store `value` (a data URL, a /media/ URL, or empty) for one row and delete the
+    file it replaces. If the database write fails, the newly written file is removed."""
+    new_url = normalize_image_value(value)
+    created_file = str(value or '').startswith('data:')
+    try:
+        with transaction() as cur:
+            cur.execute(select_old_sql, (row_id,))
+            old_url = cur.fetchone()['old']
+            cur.execute(update_sql, (new_url, row_id))
+    except BaseException:
+        if created_file:
+            delete_media(new_url)
+        raise
+    if old_url != new_url:
+        delete_media(old_url)
+    return new_url
+
+
+@app.post('/edit_color')
+def edit_color(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id, bg_color, border_color = required(data, 'stack_id', 'bg_color', 'border_color')
+    require_stack(stack_id, user_id)
+    with transaction() as cur:
+        cur.execute('SELECT cover_image FROM card_stack WHERE stack_id = %s FOR UPDATE', (stack_id,))
+        old_cover = cur.fetchone()['cover_image']
+        cur.execute(
+            '''
+            UPDATE card_stack
+            SET bg_color = %s, border_color = %s, cover_image = NULL
+            WHERE stack_id = %s
+            ''',
+            (bg_color, border_color, stack_id)
+        )
+    delete_media(old_cover)
+    return True
+
+
+@app.post('/edit_cover')
+def edit_cover(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id, cover_image = required(data, 'stack_id', 'cover_image')
+    require_stack(stack_id, user_id)
+    cover_url = replace_image(
+        'SELECT cover_image AS old FROM card_stack WHERE stack_id = %s FOR UPDATE',
+        'UPDATE card_stack SET cover_image = %s WHERE stack_id = %s',
+        stack_id, cover_image
+    )
+    return {'success': True, 'value': cover_url}
+
+
+@app.post('/getcards')
+def get_cards(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id = required(data, 'stack_id')
+    require_stack(stack_id, user_id)
+    return fetch_all(f'SELECT * FROM card_stack_questions WHERE stack_id = %s {CARD_ORDER}', (stack_id,))
+
+
+@app.post('/reordercards')
+def reorder_cards(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id, card_ids = required(data, 'stack_id', 'card_ids')
+    require_stack(stack_id, user_id)
+
+    # One transaction: the stack is either fully reordered or left as it was.
+    execute_many(
+        'UPDATE card_stack_questions SET card_order = %s WHERE card_id = %s AND stack_id = %s',
+        [(index, card_id, stack_id) for index, card_id in enumerate(card_ids)]
+    )
+    return {'success': True}
+
+
 @app.post('/deletecard')
-async def delete_card(request : Request):
-    data = await request.json()
-    card_id = data['card_id']
+def delete_card(data: dict = Body(...), user_id: int = Depends(current_user)):
+    card_id = required(data, 'card_id')
+    require_card(card_id, user_id)
+    with transaction() as cur:
+        cur.execute('SELECT image FROM card_stack_questions WHERE card_id = %s FOR UPDATE', (card_id,))
+        image = cur.fetchone()['image']
+        cur.execute('DELETE FROM card_stack_questions WHERE card_id = %s', (card_id,))
+    delete_media(image)
+    return True
 
-    sql = f'''
-        DELETE FROM card_stack_questions
-        WHERE card_id = %s
-    '''
 
-    result = postprocess(sql, [card_id])
+# ========================= MEDIA ============================
+# ============================================================
 
-    return result
+@app.get('/media/{name}')
+def get_media(name: str):
+    # No login check: file names are random 128-bit values, so only someone
+    # who was given the URL can fetch an image.
+    path = media_path(name)
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail='Not found')
+    return FileResponse(
+        path,
+        media_type=CONTENT_TYPES[name.rsplit('.', 1)[1]],
+        headers={
+            # A name is never reused for different content, so cache forever.
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            'X-Content-Type-Options': 'nosniff',
+        }
+    )
+
 
 # ========================= STUDY ROUTES ============================
 # ===================================================================
 
 @app.post('/studystack')
-async def study_stack(request : Request):
-    data = await request.json()
-    stack_id = data['stack_id']
+def study_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    stack_id = required(data, 'stack_id')
 
-    sql = f'''
-        SELECT stack_title, stack_description  FROM card_stack
-        WHERE stack_id = %s
-    '''
-
-    stack_details = getprocess(sql, [stack_id])
-
-    sql = f'''
-        SELECT * FROM card_stack_questions
-        WHERE stack_id = %s
-        ORDER BY COALESCE(card_order, card_id), card_id
-    '''
-
-    cards = getprocess(sql, [stack_id])
-
-    return {'stack_details' : stack_details[0], 'cards' : cards}
-
-def connect_db() -> any:
-    conn = mysql.connector.connect(
-        host='localhost',
-        user='root',
-        password='Soraya128!',
-        database = database
+    stack_details = fetch_one(
+        'SELECT stack_title, stack_description FROM card_stack WHERE stack_id = %s AND user_id = %s',
+        (stack_id, user_id)
     )
+    if not stack_details:
+        raise HTTPException(status_code=404, detail='Stack not found')
 
-    return conn
+    cards = fetch_all(f'SELECT * FROM card_stack_questions WHERE stack_id = %s {CARD_ORDER}', (stack_id,))
 
-def bulkpostprocess(sql, values):
-    try:
-        conn = connect_db()
-        cursor = conn.cursor()
-        cursor.executemany(sql, values)
-        conn.commit()
+    return {'stack_details': stack_details, 'cards': cards}
 
-        return cursor.rowcount > 0
-    except Exception as e:
-        print(e)
-    finally:
-        cursor.close()
-        conn.close()
 
-def postprocess(sql, values):
+# ========================= SCHEMA UPDATES ============================
+# =====================================================================
+# Small, idempotent changes applied at startup. Each checks first, so running
+# them again is a no-op.
 
-    try:
-        conn = connect_db()
-        cursor = conn.cursor()
-        print(sql)
-        cursor.execute(sql, values)
-        conn.commit()
-
-        return cursor.rowcount > 0
-    except Exception as e:
-        print(f"Error:  {e}")
-    finally:
-        cursor.close()
-        conn.close()
-
-def getprocess(sql, values):
-
-    try:
-        conn = connect_db()
-        cursor = conn.cursor(dictionary = True)
-        cursor.execute(sql, values)
-        results:list = cursor.fetchall()
-
-        return results
-    
-    except Exception as e:
-        print(f'Error: {e}')
-    
-    finally:
-        cursor.close()
-        conn.close()
-
-def ensure_card_image_column():
-    existing = getprocess(
+def _column(table, column):
+    return fetch_one(
         '''
-        SELECT COLUMN_NAME FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'card_stack_questions' AND COLUMN_NAME = 'image'
+        SELECT CHARACTER_MAXIMUM_LENGTH AS size FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s
         ''',
-        [database]
+        (db.DATABASE, table, column)
     )
-    if existing:
-        return
-    postprocess('ALTER TABLE card_stack_questions ADD COLUMN image LONGTEXT NULL', [])
 
-ensure_card_image_column()
 
-def ensure_card_order_column():
-    existing = getprocess(
+def _move_inline_images(table, key, column):
+    """Convert stored data URLs into files. Returns how many rows still hold one
+    (images that could not be read are left in place and logged)."""
+    last_id, left_behind = 0, 0
+    while True:
+        rows = fetch_all(
+            f"SELECT {key} AS id, `{column}` AS value FROM {table} "
+            f"WHERE `{column}` LIKE 'data:%%' AND {key} > %s ORDER BY {key} LIMIT 20",
+            (last_id,)
+        )
+        if not rows:
+            return left_behind
+        for row in rows:
+            last_id = row['id']
+            try:
+                url = save_data_url(row['value'])
+            except HTTPException as e:
+                log.warning('Could not move %s.%s for %s=%s: %s', table, column, key, row['id'], e.detail)
+                left_behind += 1
+                continue
+            execute(f'UPDATE {table} SET `{column}` = %s WHERE {key} = %s', (url, row['id']))
+
+
+def run_schema_updates():
+    if not _column('card_stack_questions', 'image'):
+        execute('ALTER TABLE card_stack_questions ADD COLUMN image LONGTEXT NULL')
+
+    if not _column('card_stack_questions', 'card_order'):
+        execute('ALTER TABLE card_stack_questions ADD COLUMN card_order INT NULL')
+
+    if not _column('card_stack', 'cover_image'):
+        execute('ALTER TABLE card_stack ADD COLUMN cover_image LONGTEXT NULL')
+
+    # Card text was VARCHAR(300); TEXT holds up to 65,535 bytes.
+    for column in ('question', 'answer'):
+        info = _column('card_stack_questions', column)
+        if info and info['size'] < 65535:
+            execute(f'ALTER TABLE card_stack_questions MODIFY COLUMN `{column}` TEXT NULL')
+
+    # Images used to be stored inline as base64 data URLs. Move them to files.
+    for table, key, column in (('card_stack_questions', 'card_id', 'image'), ('card_stack', 'stack_id', 'cover_image')):
+        if _move_inline_images(table, key, column) == 0:
+            info = _column(table, column)
+            if info and info['size'] != 255:
+                execute(f'ALTER TABLE {table} MODIFY COLUMN `{column}` VARCHAR(255) NULL')
+
+    # Hashed passwords are ~90 characters; the original column was VARCHAR(50).
+    password = _column('users', 'user_password')
+    if password and password['size'] < 255:
+        execute('ALTER TABLE users MODIFY COLUMN user_password VARCHAR(255) NULL')
+
+    # Deleting a stack deletes its cards.
+    fk = fetch_one(
         '''
-        SELECT COLUMN_NAME FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'card_stack_questions' AND COLUMN_NAME = 'card_order'
+        SELECT rc.CONSTRAINT_NAME AS name, rc.DELETE_RULE AS rule
+        FROM information_schema.REFERENTIAL_CONSTRAINTS rc
+        JOIN information_schema.KEY_COLUMN_USAGE k
+          ON k.CONSTRAINT_SCHEMA = rc.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = rc.CONSTRAINT_NAME
+        WHERE rc.CONSTRAINT_SCHEMA = %s AND k.TABLE_NAME = 'card_stack_questions'
+          AND k.COLUMN_NAME = 'stack_id' AND k.REFERENCED_TABLE_NAME = 'card_stack'
         ''',
-        [database]
+        (db.DATABASE,)
     )
-    if existing:
-        return
-    postprocess('ALTER TABLE card_stack_questions ADD COLUMN card_order INT NULL', [])
+    if not fk or fk['rule'] != 'CASCADE':
+        if fk:
+            execute(f"ALTER TABLE card_stack_questions DROP FOREIGN KEY `{fk['name']}`")
+        execute(
+            '''
+            ALTER TABLE card_stack_questions
+            ADD CONSTRAINT fk_cards_stack FOREIGN KEY (stack_id)
+            REFERENCES card_stack (stack_id) ON DELETE CASCADE
+            '''
+        )
 
-ensure_card_order_column()
 
-def ensure_cover_image_column():
-    existing = getprocess(
-        '''
-        SELECT COLUMN_NAME FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'card_stack' AND COLUMN_NAME = 'cover_image'
-        ''',
-        [database]
-    )
-    if existing:
-        return
-    postprocess('ALTER TABLE card_stack ADD COLUMN cover_image LONGTEXT NULL', [])
-
-ensure_cover_image_column()
-
-if __name__ == '__main__' :
-   import uvicorn
-   uvicorn.run(app, host='127.0.0.1', reload=True, port=8000)
+if __name__ == '__main__':
+    import uvicorn
+    uvicorn.run('app:app', host='127.0.0.1', reload=True, port=8000)

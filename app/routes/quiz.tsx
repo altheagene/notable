@@ -6,38 +6,11 @@ import {API_URL} from '../config.js'
 import '../app.css';
 
 export async function loader({request, params} : Route.LoaderArgs){
-    const {getUserId} = await import('../sessions.server')
-    const user_id = await getUserId(request)
+    const {backendFetch} = await import('../sessions.server')
 
-    const response = await fetch(`${API_URL}/studystack`, 
-        {
-            method: 'POST',
-            headers: 
-            {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({stack_id : params.stackid})
-        }
-    )
-
-    const result = await response.json()
-
-    return result
+    return backendFetch(request, '/studystack', {stack_id : params.stackid})
         
 
-}
-
-export async function action({request} : ActionFunctionArgs){
-    const {commitSession, getSession} = await import('../sessions.server')
-    const session = await getSession(request.headers.get('Cookie'))
-    const formData = await request.formData()
-    session.set('results', JSON.parse(formData.get('results') as string))
-
-    return redirect('/main/quiz/results', {
-        headers: {
-            'Set-Cookie'  : await commitSession(session)
-        }
-    })
 }
 
 export default function QuizPage(){
@@ -61,7 +34,7 @@ export default function QuizPage(){
     const [track, setTrack] = useState<boolean>(true)
     const [answerTrack, setAnswerTrack] = useState<boolean[]>([])
     const [completed, setCompleted] = useState<boolean>(false)
-    const fetcher = useFetcher()
+    const navigate = useNavigate()
     
     function setResults(){
         
@@ -138,23 +111,13 @@ export default function QuizPage(){
     console.log(answerTrack)
     
     useEffect(() => {
-        console.log(stack.stack_details.stack_id)
-        //checks if user is done answering 
-        if(answerTrack.length == cards.length){
-            const results = {
-            tracked: track,
-            answerTrack: answerTrack,
-            cards: cards,
-            title: stack.stack_details.stack_title,
-            stackId: stackId
-        }
-
-        fetcher.submit(
-            {results : JSON.stringify(results)},
-            {method: 'post'}
-        )
-
-            return
+        //checks if user is done answering
+        if(cards.length > 0 && answerTrack.length == cards.length){
+            // Only the right/wrong pattern goes in the URL ("1101"); the results
+            // page loads the cards itself. (This used to go in the session cookie,
+            // which overflowed its ~4 KB limit on stacks with photos or many cards.)
+            const answers = answerTrack.map(answer => answer ? '1' : '0').join('')
+            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}`)
         }
     }, [answerTrack])
 

@@ -1,7 +1,7 @@
 import type { Route } from "./+types/home";
 import { useState, useRef, useEffect } from "react"
 import { Link , type ActionFunctionArgs, Form, useLoaderData, useNavigate, useOutletContext} from "react-router"
-import {API_URL} from '../config.js'
+import {API_URL, LIMITS} from '../config.js'
 import Generate from '../components/generating'
 
 
@@ -24,27 +24,12 @@ export async function loader({request} : Route.LoaderArgs){
 }
 
 export async function action({request} : ActionFunctionArgs){
-    const {getUserId} = await import('../sessions.server.js')
+    const {backendFetch} = await import('../sessions.server.js')
     const formData = await request.formData()
     const title = formData.get('title');
     const description = formData.get('description')
-    const user_id = await getUserId(request);
-    console.log(user_id)
 
-    const tea = await fetch(`${API_URL}/createfolder`,
-        {
-            method: 'POST',
-            headers: 
-            {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({user_id : user_id, folder_name : title, folder_description : description})
-        }
-    )
-
-    const response = await tea.json()
-
-    console.log("Create folder: ",  response)
+    return backendFetch(request, '/createfolder', {folder_name : title, folder_description : description})
 }
 export default function MyFlashcards(){
     const navigate = useNavigate()
@@ -276,9 +261,13 @@ export default function MyFlashcards(){
             )
 
             const result = await response.json()
-            const cards = result.response.cards;
-            const stack_title = result.response.stackTitle;
-            const stack_description = result.response.stackDescription;
+            // AI text can run long; trim it to what the database stores.
+            const cards = result.response.cards.map((card: {question: string, answer: string}) => ({
+                question: String(card.question ?? '').slice(0, LIMITS.cardText),
+                answer: String(card.answer ?? '').slice(0, LIMITS.cardText)
+            }));
+            const stack_title = String(result.response.stackTitle ?? '').slice(0, LIMITS.title);
+            const stack_description = String(result.response.stackDescription ?? '').slice(0, LIMITS.description);
             console.log(cards)
 
             const createStack = await fetch(`${API_URL}/createstack`,

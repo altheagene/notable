@@ -5,3 +5,10 @@
 # React Router
 /.react-router/
 /build/
+
+__pycache__/
+*.pyc
+backend/venv/
+
+# Uploaded images (backend/media by default)
+backend/media/

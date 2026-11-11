@@ -1,4 +1,4 @@
-import { useLoaderData } from 'react-router';
+import { redirect, useLoaderData } from 'react-router';
 import type {Route} from './+types/home'
 import { Link } from 'react-router';
 
@@ -20,11 +20,31 @@ type ResultData = {
 }
 
 export async function loader({request} : Route.LoaderArgs){
-    const  {getUserId, getSession} = await import('../sessions.server')
-    const session = await getSession(request.headers.get('Cookie'))
+    const {backendFetch} = await import('../sessions.server')
+    const url = new URL(request.url)
+    const stackId = url.searchParams.get('stack')
+    const answers = url.searchParams.get('answers') ?? ''
 
-    const results = session.get('results')
-    return results;
+    // ?stack=<id>&answers=<one 1/0 per card, in quiz order>
+    if (!stackId || !/^\d+$/.test(stackId) || !/^[01]+$/.test(answers)) {
+        throw redirect('/main/mystack')
+    }
+
+    const stack = await backendFetch(request, '/studystack', {stack_id: stackId})
+    const cards = stack.cards
+        .slice(0, answers.length)
+        .map((card: {card_id: number, question: string, answer: string}) => ({
+            card_id: card.card_id,
+            question: card.question,
+            answer: card.answer
+        }))
+
+    return {
+        cards,
+        answerTrack: [...answers].slice(0, cards.length).map(answer => answer === '1'),
+        title: stack.stack_details.stack_title,
+        stackId: Number(stackId)
+    }
 }
 
 export default function ResultsPage(){
@@ -50,7 +70,7 @@ function TrackedResult({cards, answerTrack, title, stackId} : ResultData){
 
     const cardElements = cards.map((card, index) => {
         return(
-            <div className='w-full max-w-[330px] h-[300px] border border-[#822B8D] rounded-[15px] overflow-hidden bg-white'>
+            <div className='w-full max-w-[330px] h-[300px] border border-[#822B8D] rounded-[15px] overflow-hidden bg-white '>
                 <div 
                     className='h-[20px]'
                     style={{backgroundColor: answerTrack[index] ? '#6BAB52' : '#D65555'}}></div>

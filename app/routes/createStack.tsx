@@ -2,25 +2,15 @@ import type { Route } from "./+types/home";
 import { useState, useEffect, useRef } from "react";
 import {motion, AnimatePresence } from 'framer-motion'
 import { Link, useLoaderData } from "react-router";
-import {API_URL} from '../config.js'
+import {API_URL, LIMITS} from '../config.js'
 
 
 export async function loader({params, request} : Route.LoaderArgs){
-    const {getUserId} = await import('../sessions.server')
+    const {getUserId, backendFetch} = await import('../sessions.server')
     const user_id = await getUserId(request)
     const stack_id = params.stackid
 
-    const response = await fetch(`${API_URL}/getstack`,
-        {
-            method: 'POST',
-            headers: {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({stack_id: stack_id, user_id: user_id})
-        }
-    )
-
-    const jsonified = await response.json()
+    const jsonified = await backendFetch(request, '/getstack', {stack_id: stack_id})
     const myStackInfo = {
         stack_title : jsonified[0].stack_title,
         stack_description: jsonified[0].stack_description,
@@ -169,7 +159,8 @@ export default function CreateStack(){
                     Question
                     <textarea
                         value={question.question}
-                        onChange={(e) => editQuestion(e.target.value, index, question.card_id)}
+                        maxLength={LIMITS.cardText}
+                        onChange={(e) => editCardField(index, question.card_id, 'question', e.target.value)}
                     />
                 </label>
                 <div className="editor-photo">
@@ -203,7 +194,8 @@ export default function CreateStack(){
                     Answer
                     <textarea
                         value={question.answer}
-                        onChange={(e) => editAnswer(e.target.value, index, question.card_id)}
+                        maxLength={LIMITS.cardText}
+                        onChange={(e) => editCardField(index, question.card_id, 'answer', e.target.value)}
                     />
                 </label>
             </motion.article>
@@ -231,30 +223,15 @@ export default function CreateStack(){
 
     async function editColor(bgColor:string, borderColor:string){
         setMyStack((prev) => ({...prev, bg_color: bgColor, border_color: borderColor, cover_image: ''}))
-        const response = await fetch(`${API_URL}/edit_color`,
-            {
-                method: 'POST',
-                headers : {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({stack_id: card_stack.stack_id, bg_color: bgColor, border_color : borderColor})
-            }
-        )
-
-        const result = await response.json()
+        await save('stack:look', 'edit_color', {stack_id: card_stack.stack_id, bg_color: bgColor, border_color : borderColor})
     }
 
     async function persistCover(cover_image:string){
         setMyStack((prev) => ({...prev, cover_image}))
-        await fetch(`${API_URL}/edit_cover`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({stack_id: card_stack.stack_id, cover_image})
-            }
-        )
+        const response = await save('stack:look', 'edit_cover', {stack_id: card_stack.stack_id, cover_image})
+        // Swap the local preview (a data URL) for the stored file's URL.
+        const stored = response?.ok ? (await response.json()).value : null
+        if (stored) setMyStack((prev) => prev.cover_image === cover_image ? {...prev, cover_image: stored} : prev)
     }
 
     async function addCoverPhoto(file: File){
@@ -267,100 +244,128 @@ export default function CreateStack(){
     }
     
     async function addCard(){
-        const response = await fetch(`${API_URL}/addcard`,
-            {
-                method: 'POST',
-                headers : {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({stack_id : myStack.stack_id, user_id: myStack.user_id})
-            }
-        );
+        const response = await save('addcard', 'addcard', {stack_id : myStack.stack_id})
+        if (!response?.ok) return
 
         const result = await response.json();
         const newCard = {...card, card_id: result.card_id}
-        console.log(result)
 
         setQuestions(prev => [...prev , newCard])
     }
 
-    let editTimeout = useRef<NodeJS.Timeout>(null)
+    // Debounced saves, one timer per key (e.g. "card:12:question"), so editing one
+    // field never cancels the pending save of another. Anything still pending is
+    // sent when the editor unmounts or the tab is closed.
+    const pendingSaves = useRef(new Map<string, {timer: ReturnType<typeof setTimeout>, send: () => void}>())
 
-    async function editAnswer(value:string, id:number, card_id:number){
-        setQuestions(prev => prev.map((card, index) => index == id ? {...card, answer: value} : card))
-        if(editTimeout.current)
-            clearTimeout(editTimeout.current)
-
-        editTimeout.current = setTimeout(async () => {
-            const response = await fetch(`${API_URL}/editcard`,
-            {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({card_id: card_id, type: 'answer', value: value})
-                }
-            )
-
-            const result = await response.json()
-            console.log(result)
-        }, 1000)
-
-        return () => {
-            if (editTimeout.current)
-                clearTimeout(editTimeout.current)
-        }
-        // if(type === 'question')
-        //     setQuestions(prev => prev.map((card, index) => index == id ? {...card, question: value} : card))
-        // else if(type === 'answer')
-        //     setQuestions(prev => prev.map((card, index) => index === id ? {...card, answer: value} : card))
-
-    }
-
-    async function editQuestion(value:string, id:number, card_id:number){
-        setQuestions(prev => prev.map((card, index) => index == id ? {...card, question: value} : card))
-        if(editTimeout.current)
-            clearTimeout(editTimeout.current)
-
-        editTimeout.current = setTimeout(async () => {
-            const response = await fetch(`${API_URL}/editcard`,
-            {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({card_id: card_id, type: 'question', value: value})
-                }
-            )
-
-            const result = await response.json()
-            console.log(result)
-        }, 1000)
-
-        return () => {
-            if (editTimeout.current)
-                clearTimeout(editTimeout.current)
-        }
-        // if(type === 'question')
-        //     setQuestions(prev => prev.map((card, index) => index == id ? {...card, question: value} : card))
-        // else if(type === 'answer')
-        //     setQuestions(prev => prev.map((card, index) => index === id ? {...card, answer: value} : card))
-
-    }   
-
-    function persistOrder(next: any[]){
-        fetch(`${API_URL}/reordercards`,
+    function postToApi(path:string, body:unknown, keepalive = false){
+        return fetch(`${API_URL}/${path}`,
             {
                 method: 'POST',
                 headers: {
                     'Content-Type' : 'application/json'
                 },
-                body: JSON.stringify({
-                    stack_id: myStack.stack_id,
-                    card_ids: next.map((card) => card.card_id)
-                })
+                body: JSON.stringify(body),
+                // keepalive lets a save finish while the page unloads (bodies up to 64 KB).
+                keepalive
             }
         )
+    }
+
+    // Save status shown in the header: "Saved", "Saving…", or what failed.
+    // A failure stays visible until that same thing saves successfully.
+    const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved')
+    const [saveError, setSaveError] = useState('')
+    const inFlight = useRef(0)
+    const failedSaves = useRef(new Map<string, string>())
+
+    function refreshSaveStatus(){
+        const firstError = failedSaves.current.values().next().value
+        if (firstError) {
+            setSaveStatus('error')
+            setSaveError(firstError)
+        } else {
+            setSaveStatus(inFlight.current > 0 || pendingSaves.current.size > 0 ? 'saving' : 'saved')
+        }
+    }
+
+    async function errorMessage(response: Response){
+        try {
+            const body = await response.clone().json()
+            if (typeof body?.detail === 'string') return body.detail
+        } catch {}
+        return `the server answered ${response.status}`
+    }
+
+    async function save(key:string, path:string, body:unknown, keepalive = false){
+        inFlight.current += 1
+        refreshSaveStatus()
+        try {
+            const response = await postToApi(path, body, keepalive)
+            if (response.ok) failedSaves.current.delete(key)
+            else failedSaves.current.set(key, await errorMessage(response))
+            return response
+        } catch {
+            failedSaves.current.set(key, "couldn't reach the server")
+            return null
+        } finally {
+            inFlight.current -= 1
+            refreshSaveStatus()
+        }
+    }
+
+    function scheduleSave(key:string, send: () => void, delay = 1000){
+        const existing = pendingSaves.current.get(key)
+        if (existing) clearTimeout(existing.timer)
+        const timer = setTimeout(() => {
+            pendingSaves.current.delete(key)
+            send()
+        }, delay)
+        pendingSaves.current.set(key, {timer, send})
+        refreshSaveStatus()
+    }
+
+    function cancelSaves(keyPrefix:string){
+        for (const [key, pending] of pendingSaves.current) {
+            if (key.startsWith(keyPrefix)) {
+                clearTimeout(pending.timer)
+                pendingSaves.current.delete(key)
+            }
+        }
+        for (const key of [...failedSaves.current.keys()]) {
+            if (key.startsWith(keyPrefix)) failedSaves.current.delete(key)
+        }
+        refreshSaveStatus()
+    }
+
+    function flushSaves(){
+        for (const pending of pendingSaves.current.values()) {
+            clearTimeout(pending.timer)
+            pending.send()
+        }
+        pendingSaves.current.clear()
+    }
+
+    useEffect(() => {
+        window.addEventListener('pagehide', flushSaves)
+        return () => {
+            window.removeEventListener('pagehide', flushSaves)
+            flushSaves()
+        }
+    }, [])
+
+    function editCardField(index:number, card_id:number, field: 'question' | 'answer', value:string){
+        setQuestions(prev => prev.map((card, cardIndex) => cardIndex === index ? {...card, [field]: value} : card))
+        scheduleSave(`card:${card_id}:${field}`, () => {
+            save(`card:${card_id}:${field}`, 'editcard', {card_id: card_id, type: field, value: value}, true)
+        })
+    }
+
+    function persistOrder(next: any[]){
+        save('order', 'reordercards', {
+            stack_id: myStack.stack_id,
+            card_ids: next.map((card) => card.card_id)
+        })
     }
 
     function moveCard(from:number | null, to:number){
@@ -382,15 +387,7 @@ export default function CreateStack(){
     }
 
     async function persistCardField(card_id:number, type:string, value:string){
-        await fetch(`${API_URL}/editcard`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({card_id: card_id, type: type, value: value})
-            }
-        )
+        return save(`card:${card_id}:${type}`, 'editcard', {card_id: card_id, type: type, value: value})
     }
 
     function compressImage(file: File){
@@ -425,7 +422,13 @@ export default function CreateStack(){
         try {
             const image = await compressImage(file)
             setQuestions(prev => prev.map((card, cardIndex) => cardIndex === index ? {...card, image} : card))
-            await persistCardField(card_id, "image", image)
+            const response = await persistCardField(card_id, "image", image)
+            // Swap the local preview (a data URL) for the stored file's URL.
+            const stored = response?.ok ? (await response.json()).value : null
+            if (stored) {
+                setQuestions(prev => prev.map((card) =>
+                    card.card_id === card_id && card.image === image ? {...card, image: stored} : card))
+            }
         } catch {
             return
         }
@@ -439,18 +442,9 @@ export default function CreateStack(){
     async function deleteCard(id:number, card_id){
         const filtered = questions.filter((question,index) => index != id )
         setQuestions(filtered)
+        cancelSaves(`card:${card_id}:`)
 
-        const response = await fetch(`${API_URL}/deletecard` ,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({card_id: card_id})
-            }
-        )
-
-        const result = await response.json()
+        await save(`card:${card_id}:delete`, 'deletecard', {card_id: card_id})
     }
 
     function enterTag(value:string){
@@ -497,34 +491,24 @@ export default function CreateStack(){
     //     }, 5000)
     // }, [questions])
 
-    //update database when changes are made to title an description
-    const stackTimeout = useRef<NodeJS.Timeout>(null);
+    // Save title/description only when they differ from what's stored. Colour and
+    // cover changes save themselves, so they don't trigger this.
+    const lastSavedStack = useRef({title: card_stack.stack_title, description: card_stack.stack_description})
 
     useEffect(() => {
-        if(stackTimeout.current)
-            clearTimeout(stackTimeout.current)
-        
-         stackTimeout.current = setTimeout(async () => {
-            const response = await fetch(`${API_URL}/editstack`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-type' : 'application/json'
-                    },
-                    body: JSON.stringify({stack_id: myStack.stack_id, title : myStack.stack_title, description : myStack.stack_description})
-                }
-            )
-
-            const jsonified = await response.json()
-            console.log(jsonified)
-        }, 3000)
-
-
-        return () => {
-            if(stackTimeout.current)
-                clearTimeout(stackTimeout.current)
+        const title = myStack.stack_title
+        const description = myStack.stack_description
+        if (title === lastSavedStack.current.title && description === lastSavedStack.current.description) {
+            cancelSaves('stack')
+            return
         }
-    }, [myStack])
+        scheduleSave('stack', () => {
+            save('stack', 'editstack', {stack_id: myStack.stack_id, title: title, description: description}, true)
+                .then((response) => {
+                    if (response?.ok) lastSavedStack.current = {title, description}
+                })
+        }, 1500)
+    }, [myStack.stack_title, myStack.stack_description])
 
     //Get cards 
     useEffect(() => {
@@ -547,36 +531,6 @@ export default function CreateStack(){
         getCards()
     }, [])
 
-    const editCardTimeout = useRef<NodeJS.Timeout>(null);
-
-    // UPDATE CARDS
-    // useEffect(() => {
-    //     if(editCardTimeout.current){
-    //         clearTimeout(editCardTimeout.current)
-    //     }
-
-    //     editCardTimeout.current = setTimeout(async () => {
-    //          const response = await fetch(`${API_URL}/editcard`, 
-    //             {
-    //                 method: 'POST',
-    //                 headers: {
-    //                     'Content-Type' : 'application/json'
-    //                 },
-    //                 body: JSON.stringify(questions)
-    //             }
-    //         )
-
-    //         const result = await response.json()
-    //         console.log(result)
-    //     })
-
-    //     return () => {
-    //         if(editCardTimeout.current){
-    //             clearTimeout(editCardTimeout.current)
-    //         }
-    //     }
-
-    // }, [questions])
 
     return(
         <div className="editor">
@@ -593,69 +547,76 @@ export default function CreateStack(){
                 ))}
             </aside>
             <div className="editor-main">
-                <header className="editor-head">
-                    <div
-                        className="editor-cover"
-                        style={myStack.cover_image
-                            ? {backgroundImage: `url(${myStack.cover_image})`}
-                            : {backgroundColor: myStack.bg_color}}
-                        aria-hidden="true"
-                    ></div>
-                    <div>
-                        <h1>{myStack.stack_title === '' ? 'Create a stack' : 'Edit stack'}</h1>
-                        <p>Saved · {questions.length} {questions.length === 1 ? 'card' : 'cards'}</p>
-                    </div>
-                    <Link className="editor-study" to={`/main/quiz/${myStack.stack_id}`}>Study</Link>
-                </header>
+                <section className="editor-card editor-stack" aria-label="Stack details">
+                    <header className="editor-head">
+                        <div
+                            className="editor-cover"
+                            style={myStack.cover_image
+                                ? {backgroundImage: `url(${myStack.cover_image})`}
+                                : {backgroundColor: myStack.bg_color}}
+                            aria-hidden="true"
+                        ></div>
+                        <div>
+                            <h1>{myStack.stack_title === '' ? 'Create a stack' : 'Edit stack'}</h1>
+                            <p role="status" className={saveStatus === 'error' ? 'editor-save-error' : undefined}>
+                                {saveStatus === 'error' ? `Not saved: ${saveError}` : saveStatus === 'saving' ? 'Saving…' : 'Saved'}
+                                {' · '}{questions.length} {questions.length === 1 ? 'card' : 'cards'}
+                            </p>
+                        </div>
+                        <Link className="editor-study" to={`/main/quiz/${myStack.stack_id}`}>Study</Link>
+                    </header>
 
-                <label className="sr-only" htmlFor="editor-title">Stack title</label>
-                <input
-                    id="editor-title"
-                    className="editor-title"
-                    value={myStack.stack_title}
-                    type="text"
-                    placeholder="Title"
-                    onChange={(e) => setMyStack( prev => ({...prev, stack_title : e.target.value }))}
-                />
-                <label className="sr-only" htmlFor="editor-description">Stack description</label>
-                <input
-                    id="editor-description"
-                    className="editor-desc"
-                    value={myStack.stack_description}
-                    onChange={(e) => setMyStack( prev => ({...prev, stack_description : e.target.value }))}
-                    type="text"
-                    placeholder="Add a description"
-                />
+                    <label className="sr-only" htmlFor="editor-title">Stack title</label>
+                    <input
+                        id="editor-title"
+                        className="editor-title"
+                        value={myStack.stack_title}
+                        type="text"
+                        placeholder="Title"
+                        maxLength={LIMITS.title}
+                        onChange={(e) => setMyStack( prev => ({...prev, stack_title : e.target.value }))}
+                    />
+                    <label className="sr-only" htmlFor="editor-description">Stack description</label>
+                    <input
+                        id="editor-description"
+                        className="editor-desc"
+                        value={myStack.stack_description}
+                        onChange={(e) => setMyStack( prev => ({...prev, stack_description : e.target.value }))}
+                        type="text"
+                        placeholder="Add a description"
+                        maxLength={LIMITS.description}
+                    />
 
-                <div className="editor-toolbar">
-                    <div className="editor-tags">
-                        <input
-                            ref={tagInputRef}
-                            onKeyDown={(e) => e.key === 'Enter' && enterTag((e.target as HTMLInputElement).value)}
-                            placeholder="Add a tag"
-                        />
-                        {tagsElements}
-                    </div>
-                    <div className="editor-swatches" aria-label="Cover">
-                        {colorElements}
-                        <label className={`editor-cover-upload${myStack.cover_image ? " editor-swatch-on" : ""}`}>
-                            {myStack.cover_image
-                                ? <img src={myStack.cover_image} alt="" />
-                                : <i className="bi bi-image" aria-hidden="true"></i>}
-                            <span className="sr-only">Upload cover photo</span>
+                    <div className="editor-toolbar">
+                        <div className="editor-tags">
                             <input
-                                type="file"
-                                accept="image/*"
-                                className="sr-only"
-                                onChange={(e) => {
-                                    const file = e.target.files?.[0]
-                                    if (file) addCoverPhoto(file)
-                                    e.target.value = ""
-                                }}
+                                ref={tagInputRef}
+                                onKeyDown={(e) => e.key === 'Enter' && enterTag((e.target as HTMLInputElement).value)}
+                                placeholder="Add a tag"
                             />
-                        </label>
+                            {tagsElements}
+                        </div>
+                        <div className="editor-swatches" aria-label="Cover">
+                            {colorElements}
+                            <label className={`editor-cover-upload${myStack.cover_image ? " editor-swatch-on" : ""}`}>
+                                {myStack.cover_image
+                                    ? <img src={myStack.cover_image} alt="" />
+                                    : <i className="bi bi-image" aria-hidden="true"></i>}
+                                <span className="sr-only">Upload cover photo</span>
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="sr-only"
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0]
+                                        if (file) addCoverPhoto(file)
+                                        e.target.value = ""
+                                    }}
+                                />
+                            </label>
+                        </div>
                     </div>
-                </div>
+                </section>
 
                 <section className="editor-deck" aria-label="Cards">
                     <AnimatePresence>

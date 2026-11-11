@@ -37,40 +37,38 @@ export async function loader({request} : Route.LoaderArgs){
 }
 
 export async function action({request} : ActionFunctionArgs){
-    const {getSession, destroySession, createUserSession} = await import ('../sessions.server')
+    const {createUserSession, BACKEND_URL} = await import ('../sessions.server')
     const formData = await request.formData();
     const action = formData.get('_action');
     const username = formData.get('username')
     const password = formData.get('password')
-    console.log('HI')
     if(action == 'login'){
 
-        const response = await fetch(`${API_URL}/verifylogin`, {
+        const response = await fetch(`${BACKEND_URL}/verifylogin`, {
             method: 'POST',
-            credentials: 'include',
             headers: {
                 'Content-Type' : 'application/json'
             },
             body: JSON.stringify({username: username, user_password: password})
         })
 
+        if (!response.ok) {
+            return null
+        }
+
         const result = await response.json()
-        console.log(result['user_id'])
 
         if (result['correct_password']){
-            try{
-                return await createUserSession({
-                    request,
-                    userId: result['user_id'],
-                    remember : true,
-                    redirectUrl: '/main'
-                })
-
-            }catch (err){
-                console.log(err)
-            }
+            return createUserSession({
+                request,
+                userId: result['user_id'],
+                token: result['token'],
+                remember : true,
+                redirectUrl: '/main'
+            })
         }
     }
+    return null
 }
 
 
@@ -96,12 +94,11 @@ export default function LoginRegister(){
     const [showSignupPass, setShowSignupPass] = useState(false);
     const [loginUsername, setLoginUsername] = useState('');
     const [loginPass, setLoginPass] = useState('');
-    const [code, setCode] = useState<string[]>(Array(5).fill(''))
+    const [code, setCode] = useState<string[]>(Array(6).fill(''))
     const [myUsername, setMyUsername] = useState<string>('')
     const [initialPass, setInitialPass]= useState<string>('');
     const [finalPass, setFinalPass] = useState<string>('');
     const [gender, setGender] = useState<string>('');
-    const [categoryId, setCategoryId] = useState<number>()
     console.log(chosen)
     // const loginUser = document.getElementById('login-username');
     // const loginPass = document.getElementById('logn-pass')
@@ -180,32 +177,6 @@ export default function LoginRegister(){
         }
 
         return true
-    }
-
-    async function loginClick(){
-        const valid = requiredFieldsLogin(loginUsername, loginPass)
-        if (!valid){
-            return
-        }
-            
-        const response = await fetch(`${API_URL}/verifylogin`,{
-            method: 'POST',
-            headers: {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({username:  loginUsername, user_password: loginPass})
-        });
-
-        const result = await response.json();
-
-        if(!result['username_exists']){
-            console.log('This username does not exist!');
-        }else if(result['username_exists'] && result['correct_password']){
-            console.log('Valid!');
-        }else{
-            console.log('Incorrect password!');
-        }
-        
     }
 
     function editCode(value:string, index:number){
@@ -343,7 +314,6 @@ export default function LoginRegister(){
         }
 
         const userInfo = {
-            categoryId: categoryId,
             birthday: birthday.current?.value,
             firstName: firstName.current?.value.trim(),
             lastName: lastName.current?.value.trim(),
@@ -352,8 +322,6 @@ export default function LoginRegister(){
             username: myUsername,
             user_password: finalPass
         }
-
-        console.log(userInfo)
 
         const response = await fetch(`${API_URL}/createaccount`, 
             {
@@ -370,21 +338,6 @@ export default function LoginRegister(){
         console.log(result)
     }
     
-    async function verifyLogin(){
-
-        const response = await fetch(`${API_URL}/verifylogin`, {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({username: loginUsername, user_password: loginPass})
-        })
-
-        const result = await response.json()
-
-        console.log(result)
-    }
     //USE EFFECTS
 
     // useEffect(() => {
@@ -395,13 +348,6 @@ export default function LoginRegister(){
     //         redirect('/main')
     //     }
     // }, [])
-
-    useEffect(() => {
-        fetch(`${API_URL}/get_enduser_categ_id`)
-        .then(res => res.json())
-        .then(data => setCategoryId(data[0]['id']))
-
-    }, [])
 
     useEffect(() => {
         if(initialPass != finalPass){
