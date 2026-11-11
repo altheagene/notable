@@ -1,115 +1,123 @@
 import type {Route} from './+types/home'
-import { useState, useRef, useEffect, use } from "react";
-import { redirect,useFetcher,useLoaderData,useNavigate, useParams, type ActionFunctionArgs } from "react-router";
+import { useState, useRef, useEffect } from "react";
+import { useLoaderData, useNavigate, useParams } from "react-router";
 import {AnimatePresence, motion} from 'framer-motion'
-import {API_URL} from '../config.js'
 import '../app.css';
 
 export async function loader({request, params} : Route.LoaderArgs){
     const {backendFetch} = await import('../sessions.server')
-
     return backendFetch(request, '/studystack', {stack_id : params.stackid})
-        
+}
 
+type Card = {
+    card_id: number
+    question: string
+    answer: string
+    image?: string | null
+}
+
+function formatDuration(ms: number) {
+    const seconds = Math.max(0, Math.round(ms / 1000))
+    const hours = Math.floor(seconds / 3600)
+    const minutes = Math.floor((seconds % 3600) / 60)
+    const rest = String(seconds % 60).padStart(2, '0')
+    return hours > 0
+        ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}`
+        : `${minutes}:${rest}`
 }
 
 export default function QuizPage(){
     const params = useParams();
     const stackId = params.stackid
     const stack = useLoaderData<typeof loader>()
-    console.log(stack)
-    const [cards, setCards] = useState<Object[]>(stack.cards);
-    const [correct, setCorrect] = useState<number>(0);
-    const [incorrect, setIncorrect] = useState<number>(0);
+    const cards: Card[] = stack.cards
+    const navigate = useNavigate()
+
     const [currentCard, setCurrentCard] = useState<number>(0);
-    const cardsContainer = useRef(null);
-    const [rightAns, setRightAns] = useState<any>()
-    const [exit, setExit] = useState<any>('100vw')
-    const [enter, setEnter] = useState<any>('100vw')
-    const [direction, setDirection] = useState<Object>({
-        enter: '',
-        exit: ''
-    })
-    const [myCard, setMyCard] = useState(cards[currentCard])
+    const [isFlipped, setIsFlipped] = useState(false)
+    // Tracked mode: one right/wrong mark per card, in order. answerTrack.length
+    // is always the index of the next card to mark.
     const [track, setTrack] = useState<boolean>(true)
     const [answerTrack, setAnswerTrack] = useState<boolean[]>([])
+    const [rightAns, setRightAns] = useState<number>(500)
+    const [exit, setExit] = useState<string>('100vw')
+    const [enter, setEnter] = useState<string>('100vw')
     const [completed, setCompleted] = useState<boolean>(false)
-    const navigate = useNavigate()
-    
-    function setResults(){
-        
+    const [notice, setNotice] = useState<string | null>(null)
+    const startedAt = useRef<number>(Date.now())
+    const [elapsed, setElapsed] = useState<number>(0)
 
-    }
+    const correct = answerTrack.filter(Boolean).length
+    const incorrect = answerTrack.length - correct
+    const myCard = cards[currentCard]
 
     function flipIt(){
-        setMyCard(prev => ({...prev, isFlipped: !prev.isFlipped}))
+        setIsFlipped(prev => !prev)
     }
 
-    function answerClick(answer: string) {
+    function showCard(index: number) {
+        setIsFlipped(false)
+        setCurrentCard(index)
+    }
 
-        if (answer == 'correct') {
-            setRightAns(500)
-            setCorrect(prev => prev + 1)
-            setAnswerTrack(prev => [...prev, true])
-        } else {
-            setRightAns(-500)
-            setIncorrect(prev => prev + 1)
-            setAnswerTrack(prev => [...prev, false])
-        }
-
-        if(currentCard < cards.length - 1)
-            setCurrentCard(prev => prev + 1)
+    function answerClick(answer: 'correct' | 'incorrect') {
+        // One mark per card: ignores repeat presses while the last card leaves.
+        if (answerTrack.length !== currentCard || answerTrack.length >= cards.length) return
+        setRightAns(answer === 'correct' ? 500 : -500)
+        // Checked again against the latest marks, in case keys arrive faster
+        // than the page re-renders.
+        setAnswerTrack(prev =>
+            prev.length !== currentCard || prev.length >= cards.length
+                ? prev
+                : [...prev, answer === 'correct'])
+        if (currentCard < cards.length - 1) showCard(currentCard + 1)
     }
 
     function nextClick(){
-        if( currentCard != cards.length - 1){
+        if (currentCard < cards.length - 1){
             setExit('-100vw')
             setEnter('100vw')
-            setCurrentCard(prev => prev + 1)
+            showCard(currentCard + 1)
             return
         }
-
+        setElapsed(Date.now() - startedAt.current)
         setCompleted(true)
-
     }
-    
+
     function prevClick(){
-        if(currentCard != 0){
+        if (currentCard > 0){
             setExit('100vw')
             setEnter('-100vw')
-            setCurrentCard(prev => prev - 1)
+            showCard(currentCard - 1)
         }
     }
 
     function trackProgress(){
-        
-       if(answerTrack.length != currentCard){
-            //this section sets the untracked cards to correctly answered
-            const arr = Array(currentCard - answerTrack.length).fill(true)
-            setAnswerTrack(prev => [...prev, ...arr])
-            setCorrect(currentCard)
+        if (!track && currentCard !== answerTrack.length) {
+            // Cards you flipped past weren't marked, so they don't count either way:
+            // go back to the first card that still needs a mark.
+            showCard(answerTrack.length)
+            setNotice(`Tracking resumed at card ${answerTrack.length + 1}, the first one you haven't marked.`)
+        } else {
+            setNotice(null)
         }
-
         setTrack(prev => !prev)
     }
 
     function undo(){
-        if(answerTrack.length == 0)
-            return
-
-        const last = answerTrack[answerTrack.length-1]
-        if(last){
-            setCorrect(prev => prev - 1)
-        }else{
-            setIncorrect(prev => prev - 1)
-        }
-
-        setCurrentCard(prev => prev - 1)
-        setAnswerTrack(prev =>prev.slice(0, -1))
+        if (answerTrack.length === 0 || answerTrack.length >= cards.length) return
+        setAnswerTrack(prev => prev.slice(0, -1))
+        showCard(answerTrack.length - 1)
     }
 
-    console.log(answerTrack)
-    
+    function restart() {
+        setAnswerTrack([])
+        setCompleted(false)
+        setNotice(null)
+        startedAt.current = Date.now()
+        showCard(0)
+    }
+
     useEffect(() => {
         //checks if user is done answering
         if(cards.length > 0 && answerTrack.length == cards.length){
@@ -117,20 +125,41 @@ export default function QuizPage(){
             // page loads the cards itself. (This used to go in the session cookie,
             // which overflowed its ~4 KB limit on stacks with photos or many cards.)
             const answers = answerTrack.map(answer => answer ? '1' : '0').join('')
-            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}`)
+            const seconds = Math.round((Date.now() - startedAt.current) / 1000)
+            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}`)
         }
     }, [answerTrack])
 
-    useEffect(() => {
-        if(currentCard < cards.length)
-            setMyCard(cards[currentCard])
-    }, [currentCard])
+    // Keyboard: Space/Enter flips; in tracked mode ← marks wrong, → marks right,
+    // Backspace undoes; otherwise ← / → move between cards.
+    const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {})
+    keyHandler.current = (event: KeyboardEvent) => {
+        if (completed || cards.length === 0) return
+        if (event.ctrlKey || event.metaKey || event.altKey) return
+        const target = event.target as HTMLElement | null
+        if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+        // Let buttons and links handle their own Space/Enter.
+        const onControl = target?.closest('button, a') && !target?.closest('[data-card-face]')
 
+        if ((event.key === ' ' || event.key === 'Enter') && !onControl) {
+            event.preventDefault()
+            flipIt()
+        } else if (event.key === 'ArrowLeft') {
+            event.preventDefault()
+            track ? answerClick('incorrect') : prevClick()
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault()
+            track ? answerClick('correct') : nextClick()
+        } else if (event.key === 'Backspace' && track) {
+            event.preventDefault()
+            undo()
+        }
+    }
     useEffect(() => {
-        const newCards = cards.map(card => ({...card, isFlipped: false}))
-        setCards(newCards)
+        const listener = (event: KeyboardEvent) => keyHandler.current(event)
+        document.addEventListener('keydown', listener)
+        return () => document.removeEventListener('keydown', listener)
     }, [])
-    
 
     // Nothing to study yet: point to the editor instead of rendering an empty deck.
     if (cards.length === 0) {
@@ -161,41 +190,45 @@ export default function QuizPage(){
         )
     }
 
-    return(
-        <div
-            className="
-                bg-[#522258] min-h-screen p-[1rem] w-full overflow-x-hidden">
+    const faces = (
+        <CardFaces card={myCard} isFlipped={isFlipped} onFlip={flipIt} />
+    )
 
-            {completed && track ? 
-            <TrackResultsModal cards={cards} answers={answerTrack} correct={correct} incorrect={incorrect}/> : completed && !track ?
-            <NonTrackResults total={cards.length} />:
-            <div 
-                className="mt-[2rem] w-full min-h-[440px] 
-                flex flex-col justify-center items-center 
-                no-scrollbar snap-x snap-mandatory relative gap-[1rem]"
-                ref={cardsContainer}>
-                <p  
-                    className="text-xl sm:text-2xl font-semibold text-[#f4f4f4] max-w-[800px] w-full mb-[2rem]">
-                    {stack.stack_details.stack_title}
-                </p>
+    return(
+        <div className="bg-[#522258] min-h-full p-[1rem] w-full overflow-x-hidden">
+
+            {completed ?
+            <NonTrackResults
+                total={cards.length}
+                elapsed={elapsed}
+                onRetake={restart}
+                onExit={() => navigate('/main/mystack')}
+            /> :
+            <div className="mt-[0.25rem] sm:mt-[2rem] w-full flex flex-col justify-center items-center relative gap-[0.75rem] sm:gap-[1rem]">
+                <h1 className="text-xl sm:text-2xl font-semibold text-[#f4f4f4] max-w-[800px] w-full sm:mb-[1rem]">
+                    {stack.stack_details.stack_title || "Untitled stack"}
+                </h1>
                 {track &&
-                    <div className='flex justify-between max-w-[800px] w-full font-semibold text-white'>
-                        <div className='text-[white] flex gap-[0.5rem] items-center'>
-                            <div className=' flex items-center justify-center bg-[#D65555]   w-[40px] h-[40px] rounded-[20px]'>{incorrect}</div>
-                            <p className=''>Incorrect</p>
+                    <div className='flex justify-between max-w-[800px] w-full font-semibold text-white' aria-live="polite">
+                        <div className='flex gap-[0.5rem] items-center'>
+                            <div className='flex items-center justify-center bg-[#D65555] w-[36px] h-[36px] sm:w-[40px] sm:h-[40px] rounded-[20px]'>{incorrect}</div>
+                            <p>Wrong</p>
                         </div>
-                       <div className='text-[white] flex gap-[0.5rem] items-center'>
-                            <p>Correct</p>
-                            <div className='flex items-center justify-center  bg-[#6BAB52]   w-[40px] h-[40px] rounded-[20px]'>{correct}</div>
+                       <div className='flex gap-[0.5rem] items-center'>
+                            <p>Right</p>
+                            <div className='flex items-center justify-center bg-[#6BAB52] w-[36px] h-[36px] sm:w-[40px] sm:h-[40px] rounded-[20px]'>{correct}</div>
                         </div>
                     </div>
-                }    
-                <div className=' max-w-[800px] w-full min-h-[500px] sm:min-h-[400px] relative'>
+                }
+                {notice &&
+                    <p className="max-w-[800px] w-full text-sm text-[#f6f0dc]" role="status">{notice}</p>}
+
+                {/* Sized to the screen so the buttons below stay in view on phones */}
+                <div className='max-w-[800px] w-full h-[clamp(240px,calc(100dvh-20rem),400px)] relative'>
                     <AnimatePresence mode='sync' >
-                        { track ? 
+                        { track ?
                             <motion.div
                                 key={myCard.card_id}
-
                                 initial={{ opacity: 0, scale: 0.95, y: 30 }}
                                 animate={{ opacity: 1, scale: 1, y: 0 }}
                                 exit={{
@@ -204,217 +237,174 @@ export default function QuizPage(){
                                     rotate: rightAns > 0 ? 6 : -6,
                                     scale: 0.9
                                 }}
-
-                                transition={{
-                                    type: "spring",
-                                    stiffness: 220,
-                                    damping: 20
-                                }}
-
-                                className="
-                                w-full
-                                flex items-center justify-center
-                                snap-center
-                                perspective-1000
-                                bg-[#522258]
-                                absolute"
+                                transition={{ type: "spring", stiffness: 220, damping: 20 }}
+                                className="absolute inset-0"
                             >
+                                {faces}
+                            </motion.div> :
                             <motion.div
-                                animate={{rotateY: myCard.isFlipped ? 180 : 0}}
-                                transition={{ duration: 0.3, ease: 'easeOut' }}
-                                className="perspective-[1000px] transform-3d relative flex front w-full  
-                                    min-w-[30] w-full min-h-[500px] sm:min-h-[400px]  font-medium text-lg text-[#272626]">
-
-                                <motion.div 
-                                    onClick={() => flipIt(myCard.card_id)}
-                                    className=" 
-                                    p-[1.5rem] flex justify-center items-center sm:p-[2rem] text-center 
-                                    backface-hidden cursor-pointer absolute 
-                                    min-w-full front min-h-full 
-                                    bg-[#f4f4f4] border-[1rem]  border-[#822b8d80] rounded-[10px]">
-                                    <div className="flex flex-col items-center gap-[1rem]">
-                                        {myCard.image && <img src={myCard.image} alt="" className="max-h-[180px] w-auto rounded-[8px] object-contain" />}
-                                        {myCard.question}
-                                    </div>
-                                </motion.div>
-                                <motion.div
-                                    onClick={() => flipIt(myCard.card_id)}
-                                    className="
-                                    p-[1.5rem] flex justify-center items-center sm:p-[2rem] text-center 
-                                    backface-hidden rotate-y-180
-                                    cursor-pointer absolute 
-                                    min-w-full min-h-full bg-[#f4f4f4] 
-                                    border-[1rem]  border-[#822b8d80] rounded-[10px]
-                                    back">
-                                    {myCard.answer}
-                                </motion.div>
-                            </motion.div>
-                        </motion.div> :
-
-                        <motion.div 
-                            className='h-full w-full  perspective-1000 absolute'
-                            key={myCard.card_id}
-                            onClick={flipIt}
-                            initial={{opacity: 0, x: enter}}
-                            animate={{x:0, opacity: 1}}
-                            exit={{x: exit, opacity: 0}}
-                            transition={{duration: 0.3}}
-                            >
-                            <motion.div 
-                                className='w-full h-full transform-3d perspective-1000'
-                                animate={{rotateY: myCard.isFlipped ? 180 : 0}}
+                                key={myCard.card_id}
+                                className='absolute inset-0'
+                                initial={{opacity: 0, x: enter}}
+                                animate={{x:0, opacity: 1}}
+                                exit={{x: exit, opacity: 0}}
                                 transition={{duration: 0.3}}
-                                >
-                                <motion.div 
-                                    className='card front backface-hidden'>
-                                    <div className="flex flex-col items-center gap-[1rem]">
-                                        {myCard.image && <img src={myCard.image} alt="" className="max-h-[180px] w-auto rounded-[8px] object-contain" />}
-                                        {myCard.question}
-                                    </div>
-                                </motion.div>
-                                <motion.div 
-                                    className='card back backface-hidden rotate-y-180'>{myCard.answer}</motion.div>
+                            >
+                                {faces}
                             </motion.div>
-                        </motion.div>
-
                         }
-                        
                     </AnimatePresence>
                 </div>
-                <div className="flex flex-wrap sm:flex-nowrap text-white justify-center items-center gap-[1.5rem] mt-[1rem] w-full max-w-[700px] relative">
-                    <div className='flex items-center justify-center sm:absolute sm:left-0 gap-[0.5rem]'>
-                        <p>Track Progress</p>
-                        <div className='w-[45px] h-[16px] rounded-[10px] bg-white relative hover:cursor-pointer'
-                            onClick={() => trackProgress()}>
-                            <div 
-                                style={{backgroundColor: track ? 'skyblue' : 'gray', right : track ? 0 : 20}}
-                                className='h-[25px] w-[25px] rounded-[15px] bg-black absolute top-[-5px]'>
 
-                            </div>
-                        </div>
+                <div className="flex flex-wrap sm:flex-nowrap text-white justify-center items-center gap-x-[1.5rem] gap-y-[0.5rem] w-full max-w-[700px] relative">
+                    <div className='order-2 sm:order-none flex items-center justify-center sm:absolute sm:left-0 gap-[0.5rem]'>
+                        <span id="track-label">Track progress</span>
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked={track}
+                            aria-labelledby="track-label"
+                            className='w-[45px] h-[16px] rounded-[10px] bg-white relative focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white'
+                            onClick={trackProgress}>
+                            <span
+                                style={{backgroundColor: track ? 'skyblue' : 'gray', right : track ? 0 : 20}}
+                                className='h-[25px] w-[25px] rounded-[15px] absolute top-[-5px]'>
+                            </span>
+                        </button>
                     </div>
                     <div className='flex gap-[1rem] items-center'>
                     {track ?
-
-                    <button 
+                    <button
                         type='button'
                         onClick={() => answerClick('incorrect')}
+                        aria-label="I got it wrong (← key)"
+                        title="Wrong (←)"
                         className="
-                            border-[#D65555] border-4 
+                            border-[#D65555] border-4
                             quiz-nav-btn bg-white text-[#D65555]
-                            hover:bg-[#D65555] hover:text-white"><i className='bi bi-x'></i></button> :
-                    <button 
+                            hover:bg-[#D65555] hover:text-white"><i className='bi bi-x' aria-hidden="true"></i></button> :
+                    <button
                         type='button'
-                        onClick={() => prevClick()}
+                        onClick={prevClick}
+                        disabled={currentCard === 0}
+                        aria-label="Previous card (← key)"
+                        title="Previous (←)"
                         className="
                             border-[gray] border-4
-                             quiz-nav-btn bg-white text-[gray]
-                            hover:bg-[gray] hover:text-white"><i className='bi bi-arrow-left'></i></button>
-
+                            quiz-nav-btn bg-white text-[gray]
+                            hover:bg-[gray] hover:text-white disabled:opacity-50"><i className='bi bi-arrow-left' aria-hidden="true"></i></button>
                     }
-                    
-                    <p> {currentCard + 1} / {stack.cards.length} </p>
-                    {track ? 
-                    <button 
+
+                    <p aria-live="polite"><span className="sr-only">Card </span>{currentCard + 1} / {cards.length}</p>
+                    {track ?
+                    <button
                         type='button'
                         onClick={() => answerClick('correct')}
+                        aria-label="I got it right (→ key)"
+                        title="Right (→)"
                         className="
                             border-[#6BAB52] border-4
                             quiz-nav-btn bg-white text-[#6BAB52]
-                            hover:bg-[#6BAB52] hover:text-white"><i className='bi bi-check-lg'></i></button> :
-                    <button 
+                            hover:bg-[#6BAB52] hover:text-white"><i className='bi bi-check-lg' aria-hidden="true"></i></button> :
+                    <button
                         type='button'
-                        onClick={() => nextClick()}
+                        onClick={nextClick}
+                        aria-label={currentCard === cards.length - 1 ? "Finish (→ key)" : "Next card (→ key)"}
+                        title={currentCard === cards.length - 1 ? "Finish (→)" : "Next (→)"}
                         className="
                             border-[gray] border-4
-                             quiz-nav-btn bg-white text-[gray]
-                             hover:bg-[gray]
-                             "><i className='bi bi-arrow-right'></i></button>
-
+                            quiz-nav-btn bg-white text-[gray]
+                            hover:bg-[gray]"><i className='bi bi-arrow-right' aria-hidden="true"></i></button>
                     }
                     </div>
-                    {
-                        track &&
-                        <div 
-                            className='sm:absolute sm:right-3 text-xl'
-                            onClick={() => undo()}>
-                            <button>
-                                <i className='bi bi-arrow-90deg-left'></i>
-                            </button>
-                        </div>
+                    {track &&
+                        <button
+                            type="button"
+                            className='order-3 sm:order-none sm:absolute sm:right-3 text-xl w-[44px] h-[44px] disabled:opacity-40'
+                            onClick={undo}
+                            disabled={answerTrack.length === 0}
+                            aria-label="Undo last mark (Backspace)"
+                            title="Undo (Backspace)">
+                            <i className='bi bi-arrow-90deg-left' aria-hidden="true"></i>
+                        </button>
                     }
-                    
-                    
                 </div>
+                <p className="hidden sm:block text-sm text-[#d9c8e0]">
+                    Space to flip · {track ? "← wrong · → right · Backspace undo" : "← → to move between cards"}
+                </p>
             </div>
             }
         </div>
     )
-    
 }
 
-function NonTrackResults(props:any){
-    const totalCards = props.total
-
-    return(
-        <div className='w-full p-[1rem] bg-white flex flex-col gap-[2rem] rounded-[10px]'>
-            <p className='text-2xl font-semibold'>Congratulations! You have reviewed all cards</p>
-            <div className='flex gap-[1rem]'>
-                <div>
-                    <p>Total Cards</p>
-                    <p className='text-4xl font-semibold'>{totalCards}</p>
-                </div>
-                <div>
-                    <div>Time Taken</div>
-                    <div className='text-4xl font-semibold'>15:08 </div>
+// Both sides of a card. Long text scrolls inside the card instead of spilling out.
+function CardFaces({card, isFlipped, onFlip}: {card: Card, isFlipped: boolean, onFlip: () => void}) {
+    const face = `
+        absolute inset-0 flex overflow-y-auto backface-hidden cursor-pointer
+        p-[1.25rem] sm:p-[2rem] text-center bg-[#f4f4f4]
+        border-[0.75rem] sm:border-[1rem] border-[#822b8d80] rounded-[10px]
+        focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-white`
+    return (
+        <motion.div
+            animate={{rotateY: isFlipped ? 180 : 0}}
+            transition={{ duration: 0.3, ease: 'easeOut' }}
+            className="relative w-full h-full transform-3d perspective-[1000px] font-medium text-lg text-[#272626]">
+            <div
+                data-card-face
+                role="button"
+                tabIndex={isFlipped ? -1 : 0}
+                aria-label="Question. Press Space to show the answer."
+                aria-hidden={isFlipped}
+                onClick={onFlip}
+                className={face}>
+                <div className="m-auto flex flex-col items-center gap-[1rem]">
+                    {card.image && <img src={card.image} alt="" className="max-h-[180px] w-auto rounded-[8px] object-contain" />}
+                    <span>{card.question}</span>
                 </div>
             </div>
-            <div className='flex gap-[1rem]'>
-                <button 
-                    className='w-[150px] h-[40px] border rounded-[10px]'
-                    onClick={() => window.location.reload()}>Retake</button>
-                <button className='w-[150px] h-[40px] border rounded-[10px]'>Exit</button>
+            <div
+                data-card-face
+                role="button"
+                tabIndex={isFlipped ? 0 : -1}
+                aria-label="Answer. Press Space to show the question."
+                aria-hidden={!isFlipped}
+                onClick={onFlip}
+                className={`${face} rotate-y-180`}>
+                <span className="m-auto">{card.answer}</span>
             </div>
-        </div>
+        </motion.div>
     )
 }
 
-function TrackResultsModal(props:any){
-    const correct = props.correct;
-    const incorrect = props.incorrect;
-    const cards = props.cards
-    const answerTrack = props.answers
-
-    const cardElements = cards.map((card, index) => {
-        return(
-            <div className='w-[300px] bg-white rounded-[10px] overflow-hidden'>
-                <div className='h-[30px]' style={{backgroundColor: answerTrack[index] ? '#6BAB52' : '#D65555'}}>
-
-                </div>
-                <div className='p-[1rem] flex flex-col gap-[1rem]'>
-                    <div className='h-[100px]'>{card.question}</div>
-                    <div>Answer:
-                        <div className='p-[1rem] bg-[#D9D9D9] rounded-[5px]'>
-                            <p>{card.answer}</p>
-                        </div>
-                    </div>
-                    
-                </div>
-            </div>
-        )
-    })
-    
+function NonTrackResults({total, elapsed, onRetake, onExit}: {
+    total: number
+    elapsed: number
+    onRetake: () => void
+    onExit: () => void
+}){
     return(
-        <div>
-            <div>
-                <p>{correct} out of {cards.length}</p>
+        <div className='w-full max-w-[700px] mx-auto mt-[2rem] p-[1.5rem] bg-white flex flex-col gap-[2rem] rounded-[10px]'>
+            <h1 className='text-2xl font-semibold'>Nice work! You've reviewed every card.</h1>
+            <div className='flex gap-[2rem]'>
                 <div>
-                    <button>Retake</button>
-                    <button>Exit</button>
+                    <p>Cards reviewed</p>
+                    <p className='text-4xl font-semibold'>{total}</p>
+                </div>
+                <div>
+                    <p>Time taken</p>
+                    <p className='text-4xl font-semibold'>{formatDuration(elapsed)}</p>
                 </div>
             </div>
-            <div className='flex gap-[1rem] flex-wrap justify-evenly'>
-                {cardElements}
+            <div className='flex gap-[1rem]'>
+                <button
+                    type="button"
+                    className='w-[150px] h-[44px] border rounded-[10px] font-semibold'
+                    onClick={onRetake}>Study again</button>
+                <button
+                    type="button"
+                    className='w-[150px] h-[44px] rounded-[10px] font-semibold bg-[#16122b] text-[#f6f0dc]'
+                    onClick={onExit}>Back to stacks</button>
             </div>
         </div>
     )
