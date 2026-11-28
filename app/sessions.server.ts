@@ -21,6 +21,29 @@ function sessionSecret(): string {
 
 export const BACKEND_URL = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 
+// How many reverse proxies (load balancer, CDN...) sit in front of this server and
+// append to X-Forwarded-For. 0 means none: the header is then ignored, because
+// anyone could fake it, and the backend falls back to per-account limits only.
+const TRUST_PROXY_HOPS = Math.max(0, Number(process.env.TRUST_PROXY_HOPS ?? 0) || 0);
+
+/** The visitor's IP, read from the hop our own trusted proxy added. */
+export function clientIp(request: Request): string | undefined {
+    if (TRUST_PROXY_HOPS === 0) return undefined;
+    const hops = (request.headers.get("X-Forwarded-For") ?? "")
+        .split(",").map(part => part.trim()).filter(Boolean);
+    return hops[hops.length - TRUST_PROXY_HOPS];
+}
+
+/** Headers for a call to the backend: JSON, the visitor's IP, and their token if any. */
+export function backendHeaders(request: Request, token?: string): Record<string, string> {
+    const ip = clientIp(request);
+    return {
+        "Content-Type": "application/json",
+        ...(ip ? {"X-Client-IP": ip} : {}),
+        ...(token ? {Authorization: `Bearer ${token}`} : {})
+    };
+}
+
 const SESSION_MAX_AGE = 60 * 60 * 24; // matches the backend token lifetime
 
 export const {getSession, commitSession, destroySession} = createCookieSessionStorage({
@@ -37,6 +60,19 @@ export const {getSession, commitSession, destroySession} = createCookieSessionSt
 
 export async function logout(request:Request){
     const session = await getSession(request.headers.get('Cookie'))
+    const token = session.get(TOKEN_SESSION_KEY)
+    if (token) {
+        // End the session on the backend too, so a copied token stops working.
+        try {
+            await fetch(`${BACKEND_URL}/logout`, {
+                method: 'POST',
+                headers: backendHeaders(request, token),
+                body: '{}'
+            })
+        } catch (error) {
+            console.error('Could not revoke the backend session', error)
+        }
+    }
     return redirect('/', {
         headers: {
             'Set-Cookie' : await destroySession(session)
@@ -64,10 +100,7 @@ export async function backendFetch(request: Request, path: string, body?: unknow
     const token = await getToken(request)
     const response = await fetch(`${BACKEND_URL}${path}`, {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            ...(token ? {Authorization: `Bearer ${token}`} : {})
-        },
+        headers: backendHeaders(request, token),
         body: JSON.stringify(body ?? {})
     })
     if (response.status === 401) {

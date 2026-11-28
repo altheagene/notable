@@ -55,30 +55,41 @@ export default function App() {
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  let message = "Oops!";
-  let details = "An unexpected error occurred.";
-  let stack: string | undefined;
-
-  if (isRouteErrorResponse(error)) {
-    message = error.status === 404 ? "404" : "Error";
-    details =
-      error.status === 404
-        ? "The requested page could not be found."
-        : error.statusText || details;
-  } else if (import.meta.env.DEV && error && error instanceof Error) {
-    details = error.message;
-    stack = error.stack;
-  }
+  const notFound = isRouteErrorResponse(error) && error.status === 404;
+  const title = notFound ? "We couldn't find that page" : "Something went wrong";
+  const details = notFound
+    ? "The link may be old, or the page may have moved."
+    : "Notable hit a snag loading this page. Your stacks are safe. Try again, or head back to your stacks.";
+  const stack = import.meta.env.DEV && error instanceof Error ? error.stack : undefined;
 
   return (
-    <main className="pt-16 p-4 container mx-auto">
-      <h1>{message}</h1>
-      <p>{details}</p>
-      {stack && (
-        <pre className="w-full p-4 overflow-x-auto">
-          <code>{stack}</code>
-        </pre>
-      )}
+    <main className="error-page">
+      <div className="error-page-card">
+        <div className="error-page-cards" aria-hidden="true">
+          <span></span><span></span><span>{notFound ? "?" : "!"}</span>
+        </div>
+        <h1>{title}</h1>
+        <p>{details}</p>
+        <div className="error-page-actions">
+          <a href="/main/mystack" className="error-page-primary">
+            <i className="bi bi-collection" aria-hidden="true"></i>
+            My stacks
+          </a>
+          {notFound ? (
+            <a href="/" className="error-page-secondary">Home</a>
+          ) : (
+            <button type="button" className="error-page-secondary" onClick={() => window.location.reload()}>
+              <i className="bi bi-arrow-clockwise" aria-hidden="true"></i>
+              Try again
+            </button>
+          )}
+        </div>
+        {stack && (
+          <pre>
+            <code>{stack}</code>
+          </pre>
+        )}
+      </div>
     </main>
   );
 }

@@ -1,20 +1,25 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import smtplib
+import threading
 import time
+import urllib.request
 from contextlib import asynccontextmanager
+from datetime import date
 from email.mime.text import MIMEText
 
 import redis
 from dotenv import load_dotenv
 from redis.backoff import NoBackoff
 from redis.retry import Retry
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from openai import OpenAI
 
@@ -39,9 +44,14 @@ def require_env(name):
 API_KEY = os.getenv('OPENROUTER_API_KEY')
 client = OpenAI(api_key=API_KEY, base_url='https://openrouter.ai/api/v1')
 
-# Signs the auth tokens handed to the frontend server. Rotating it logs everyone out.
-SECRET_KEY = require_env('SECRET_KEY').encode()
-TOKEN_TTL_SECONDS = 60 * 60 * 24
+# Log-in sessions live in the user_sessions table, so they can be revoked.
+SESSION_TTL_SECONDS = 60 * 60 * 24
+
+# Public address of the web app, used in password-reset links.
+APP_URL = os.getenv('APP_URL', 'http://localhost:5173').rstrip('/')
+# Check new passwords against known breaches (Have I Been Pwned, k-anonymity: only
+# the first 5 characters of the password's SHA-1 hash leave this server).
+PWNED_CHECK = os.getenv('PWNED_CHECK', '1') != '0'
 
 r = redis.Redis(
     host=os.getenv('REDIS_HOST', 'localhost'),
@@ -69,6 +79,19 @@ async def lifespan(app):
 # OpenAI clients all block, and FastAPI runs sync handlers in a thread pool so
 # one slow call doesn't stall every other request.
 app = FastAPI(lifespan=lifespan)
+
+
+# Largest request body accepted. Card images are capped at 5 MB each (media.py),
+# and arrive base64-encoded inside JSON.
+MAX_BODY_BYTES = 12 * 1024 * 1024
+
+
+@app.middleware('http')
+async def limit_body_size(request: Request, call_next):
+    length = request.headers.get('content-length')
+    if length and (not length.isdigit() or int(length) > MAX_BODY_BYTES):
+        return JSONResponse(status_code=413, content={'detail': 'Request is too large'})
+    return await call_next(request)
 
 
 @app.exception_handler(Exception)
@@ -111,51 +134,157 @@ def _unb64(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + '=' * (-len(data) % 4))
 
 
-def issue_token(user_id: int) -> str:
-    payload = f'{user_id}.{int(time.time()) + TOKEN_TTL_SECONDS}'
-    signature = hmac.new(SECRET_KEY, payload.encode(), hashlib.sha256).digest()
-    return f'{_b64(payload.encode())}.{_b64(signature)}'
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
-def read_token(token: str):
-    try:
-        payload_b64, signature_b64 = token.split('.')
-        payload = _unb64(payload_b64)
-        expected = hmac.new(SECRET_KEY, payload, hashlib.sha256).digest()
-        if not hmac.compare_digest(expected, _unb64(signature_b64)):
-            return None
-        user_id, expires = payload.decode().split('.')
-        if int(expires) < time.time():
-            return None
-        return int(user_id)
-    except (ValueError, UnicodeDecodeError):
+def create_session(user_id: int) -> str:
+    """Start a log-in session. Only a hash of the token is stored, so a leaked
+    database can't be replayed as live sessions."""
+    token = secrets.token_urlsafe(32)
+    with transaction() as cur:
+        # Tidy up this user's expired sessions while we're here.
+        cur.execute('DELETE FROM user_sessions WHERE user_id = %s AND expires_at <= UTC_TIMESTAMP()', (user_id,))
+        cur.execute(
+            'INSERT INTO user_sessions (token_hash, user_id, expires_at) '
+            'VALUES (%s, %s, UTC_TIMESTAMP() + INTERVAL %s SECOND)',
+            (_token_hash(token), user_id, SESSION_TTL_SECONDS)
+        )
+    return token
+
+
+def session_user(token: str):
+    if not token or len(token) > 128:
         return None
+    row = fetch_one(
+        'SELECT user_id FROM user_sessions WHERE token_hash = %s AND expires_at > UTC_TIMESTAMP()',
+        (_token_hash(token),)
+    )
+    return row['user_id'] if row else None
+
+
+def revoke_session(token: str):
+    if token:
+        execute('DELETE FROM user_sessions WHERE token_hash = %s', (_token_hash(token),))
+
+
+def revoke_all_sessions(user_id: int):
+    """End every session for a user (for "log out everywhere" and password changes)."""
+    execute('DELETE FROM user_sessions WHERE user_id = %s', (user_id,))
+
+
+def bearer_token(authorization: str) -> str:
+    scheme, _, token = authorization.partition(' ')
+    return token.strip() if scheme.lower() == 'bearer' else ''
 
 
 def current_user(authorization: str = Header(default='')) -> int:
-    scheme, _, token = authorization.partition(' ')
-    user_id = read_token(token) if scheme.lower() == 'bearer' else None
+    user_id = session_user(bearer_token(authorization))
     if user_id is None:
         raise HTTPException(status_code=401, detail='Not authenticated')
     return user_id
 
 
+def client_ip(x_client_ip: str = Header(default='')):
+    """The visitor's IP, as passed on by the React Router server (the only caller).
+
+    None when the app server doesn't know it (no trusted proxy configured).
+    """
+    try:
+        return str(ipaddress.ip_address(x_client_ip.strip()))
+    except ValueError:
+        return None
+
+
+# OWASP's scrypt setting with 32 MiB of memory per hash (N=2^15, r=8, p=3).
+# The cost is stored in each hash, so it can be raised later and old hashes
+# upgraded on the user's next log-in.
+SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P = 15, 8, 3
+_LEGACY_SCRYPT = (14, 8, 1)  # hashes written as scrypt$<salt>$<digest>
+
+
+def _scrypt(password: str, salt: bytes, log_n: int, r_: int, p: int) -> bytes:
+    n = 2 ** log_n
+    return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r_, p=p, maxmem=2 * 128 * n * r_ * p + 1024 * 1024)
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
-    return f'scrypt${_b64(salt)}${_b64(digest)}'
+    digest = _scrypt(password, salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)
+    return f'scrypt${SCRYPT_LOG_N}${SCRYPT_R}${SCRYPT_P}${_b64(salt)}${_b64(digest)}'
+
+
+def _parse_hash(stored: str):
+    parts = stored.split('$') if stored else []
+    try:
+        if len(parts) == 3 and parts[0] == 'scrypt':
+            return (*_LEGACY_SCRYPT, _unb64(parts[1]), _unb64(parts[2]))
+        if len(parts) == 6 and parts[0] == 'scrypt':
+            return int(parts[1]), int(parts[2]), int(parts[3]), _unb64(parts[4]), _unb64(parts[5])
+    except ValueError:
+        pass
+    return None
 
 
 def verify_password(password: str, stored: str) -> bool:
-    if not stored:
+    parsed = _parse_hash(stored)
+    if not parsed:
+        # Anything that isn't a scrypt hash (e.g. an old plain-text password) never matches.
         return False
-    if stored.startswith('scrypt$'):
-        _, salt, digest = stored.split('$')
-        candidate = hashlib.scrypt(password.encode(), salt=_unb64(salt), n=2**14, r=8, p=1)
-        return hmac.compare_digest(candidate, _unb64(digest))
-    # Accounts created before hashing was added still hold plain text.
-    # They are re-hashed on their next successful login.
-    return hmac.compare_digest(password.encode(), stored.encode())
+    log_n, r_, p, salt, digest = parsed
+    return hmac.compare_digest(_scrypt(password, salt, log_n, r_, p), digest)
+
+
+def needs_rehash(stored: str) -> bool:
+    parsed = _parse_hash(stored)
+    return not parsed or parsed[:3] != (SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)
+
+
+# --- password rules (NIST SP 800-63B) ---------------------------------------
+PASSWORD_MIN, PASSWORD_MAX = 8, 128
+
+
+def password_breached(password: str) -> bool:
+    """True if the password appears in a known breach. Fails open if the service is down."""
+    if not PWNED_CHECK:
+        return False
+    sha1 = hashlib.sha1(password.encode()).hexdigest().upper()
+    prefix, suffix = sha1[:5], sha1[5:]
+    try:
+        req = urllib.request.Request(
+            f'https://api.pwnedpasswords.com/range/{prefix}',
+            headers={'Add-Padding': 'true', 'User-Agent': 'notable-password-check'},
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            for line in resp.read().decode().splitlines():
+                found, _, hits = line.partition(':')
+                if found == suffix and int(hits or 0) > 0:
+                    return True
+    except Exception as e:  # network trouble must not block sign-up
+        log.warning('Breached-password check unavailable: %s', e)
+    return False
+
+
+def password_problem(password: str, username: str = '', email: str = ''):
+    """Why a new password isn't acceptable, or None. No composition rules, per NIST."""
+    if len(password) < PASSWORD_MIN:
+        return f'Use at least {PASSWORD_MIN} characters.'
+    if len(password) > PASSWORD_MAX:
+        return f'Use {PASSWORD_MAX} characters or fewer.'
+    lowered = password.lower()
+    context = {w for w in (username.lower(), email.split('@')[0].lower(), 'notable') if len(w) >= 4}
+    if any(word in lowered for word in context):
+        return "Don't use your username, email or the site's name in your password."
+    if len(set(password)) < 3:
+        return 'That password is too easy to guess.'
+    if password_breached(password):
+        return 'That password has appeared in a data breach. Please choose a different one.'
+    return None
+
+
+# Checked when the username doesn't exist, so a miss takes as long as a wrong password
+# and response times don't reveal which usernames are registered.
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 
 
 def require_stack(stack_id, user_id):
@@ -195,26 +324,75 @@ def require_card(card_id, user_id):
 
 
 _redis_down_until = 0.0
+_memory_counts: dict[str, tuple[int, float]] = {}
+_memory_lock = threading.Lock()
+
+
+def _memory_hit(key, window_seconds, add) -> int:
+    now = time.time()
+    with _memory_lock:
+        count, expires = _memory_counts.get(key, (0, now + window_seconds))
+        if expires <= now:
+            count, expires = 0, now + window_seconds
+        count += add
+        _memory_counts[key] = (count, expires)
+        if len(_memory_counts) > 50_000:  # drop expired entries so memory stays bounded
+            for k in [k for k, (_, exp) in _memory_counts.items() if exp <= now]:
+                del _memory_counts[k]
+        return count
+
+
+def _redis_usable() -> bool:
+    return time.time() >= _redis_down_until
+
+
+def _redis_failed(e):
+    global _redis_down_until
+    _redis_down_until = time.time() + 30
+    log.warning('Redis unavailable for 30s, rate limits held in memory: %s', e)
+
+
+def hit(key, window_seconds) -> int:
+    """Count one event against `key` and return the count in the current window.
+
+    Uses Redis, or an in-process counter while Redis is unreachable, so limits
+    keep working (per process) instead of switching off.
+    """
+    if _redis_usable():
+        try:
+            attempts = r.incr(key)
+            if attempts == 1:
+                r.expire(key, window_seconds)
+            return attempts
+        except redis.RedisError as e:
+            _redis_failed(e)
+    return _memory_hit(key, window_seconds, 1)
+
+
+def count(key) -> int:
+    if _redis_usable():
+        try:
+            return int(r.get(key) or 0)
+        except redis.RedisError as e:
+            _redis_failed(e)
+    with _memory_lock:
+        current, expires = _memory_counts.get(key, (0, 0.0))
+        return current if expires > time.time() else 0
+
+
+def clear(key):
+    if _redis_usable():
+        try:
+            r.delete(key)
+        except redis.RedisError as e:
+            _redis_failed(e)
+    with _memory_lock:
+        _memory_counts.pop(key, None)
 
 
 def rate_limited(key, limit, window_seconds) -> bool:
-    """Count one attempt against `key`; True once `limit` is exceeded in the window.
-
-    If Redis is unreachable, rate limiting is skipped (logged), and Redis isn't
-    tried again for 30 seconds so every request doesn't wait on a dead server.
-    """
-    global _redis_down_until
-    if time.time() < _redis_down_until:
-        return False
-    try:
-        attempts = r.incr(key)
-        if attempts == 1:
-            r.expire(key, window_seconds)
-        return attempts > limit
-    except redis.RedisError as e:
-        _redis_down_until = time.time() + 30
-        log.warning('Rate limiting unavailable for 30s (Redis): %s', e)
-        return False
+    """Count one attempt against `key`; True once `limit` is exceeded in the window."""
+    return hit(key, window_seconds) > limit
 
 
 # ---------------------------LOGIN/REGISTER ROUTES------------------------------#
@@ -223,7 +401,7 @@ def rate_limited(key, limit, window_seconds) -> bool:
 OTP_DIGITS = 6
 OTP_TTL_SECONDS = 300
 OTP_MAX_ATTEMPTS = 5
-VERIFIED_EMAIL_TTL_SECONDS = 1800
+SIGNUP_TOKEN_TTL_SECONDS = 1800
 
 
 def generate_otp():
@@ -235,12 +413,12 @@ def store_otp(to_email, otp):
     r.delete(f'otp_attempts:{to_email}')
 
 
-def send_email(to_email, otp):
+def send_email(to_email, subject, body):
     my_email = require_env('SMTP_EMAIL')
     my_password = require_env('SMTP_PASSWORD')
 
-    message = MIMEText(f'Your Verification code is : {otp}')
-    message['Subject'] = 'Verification code for Notable'
+    message = MIMEText(body)
+    message['Subject'] = subject
     message['From'] = my_email
     message['To'] = to_email
 
@@ -249,28 +427,57 @@ def send_email(to_email, otp):
         server.send_message(message)
 
 
+def send_otp_email(to_email, otp):
+    send_email(
+        to_email,
+        'Your Notable verification code',
+        f'Your Notable verification code is {otp}. It expires in {OTP_TTL_SECONDS // 60} minutes.\n\n'
+        "If you didn't try to sign up for Notable, you can ignore this email.",
+    )
+
+
+def send_account_exists_email(to_email):
+    send_email(
+        to_email,
+        'You already have a Notable account',
+        'Someone, hopefully you, tried to sign up for Notable with this email address, '
+        'but it already has an account. You can log in with your username instead.\n\n'
+        "If this wasn't you, you can ignore this email. Your account hasn't changed.",
+    )
+
+
 def normalize_email(email) -> str:
     return str(email or '').strip().lower()
 
 
-@app.post('/register')
-def register(data: dict = Body(...)):
-    email = normalize_email(data.get('email'))
-    if not email:
-        return {'success': False}
+# Same reply for every address, so sign-up can't be used to find out who has an account.
+REGISTER_REPLY = {'success': True}
 
-    # One code per minute per address, so the endpoint can't be used to spam inboxes.
+
+@app.post('/register')
+def register(data: dict = Body(...), ip=Depends(client_ip)):
+    email = normalize_email(data.get('email'))
+    if not email or len(email) > 100 or '@' not in email:
+        return {'success': False, 'error': 'Enter a valid email address.'}
+
+    # Caps how many inboxes one visitor can send mail to.
+    if ip and rate_limited(f'register_ip:{ip}', 10, 3600):
+        return {'success': False, 'error': 'Too many sign-up attempts. Try again later.'}
+
+    # One email per minute per address, so the endpoint can't be used to spam inboxes.
+    # Applies to registered addresses too, so the reply doesn't differ.
     if not r.set(f'otp_cooldown:{email}', 1, ex=60, nx=True):
         return {'success': False, 'error': 'Please wait a minute before requesting another code.'}
 
     if fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)):
-        return {'success': False}
+        send_account_exists_email(email)
+        return REGISTER_REPLY
 
     otp = generate_otp()
     store_otp(email, otp)
-    send_email(email, otp)
+    send_otp_email(email, otp)
 
-    return {'success': True}
+    return REGISTER_REPLY
 
 
 @app.post('/verifyemail')
@@ -289,38 +496,98 @@ def verifyemail(data: dict = Body(...)):
 
     if hmac.compare_digest(stored_otp, user_otp):
         r.delete(f'otp:{email}', f'otp_attempts:{email}')
-        r.set(f'verified_email:{email}', 1, ex=VERIFIED_EMAIL_TTL_SECONDS)
-        return {'success': True}
-    return {'success': False}
-
-
-@app.post('/checkemail')
-def check_email(data: dict = Body(...)):
-    email = normalize_email(data.get('email'))
-    return {'exists': fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)) is not None}
+        # Only whoever entered the code gets this token, and it works once.
+        signup_token = secrets.token_urlsafe(32)
+        r.set(f'signup_token:{email}', _token_hash(signup_token), ex=SIGNUP_TOKEN_TTL_SECONDS)
+        return {'success': True, 'signup_token': signup_token}
+    return {'success': False, 'error': "That code isn't right. Check it and try again."}
 
 
 @app.post('/checkusername')
-def check_username(data: dict = Body(...)):
-    username = data.get('username')
+def check_username(data: dict = Body(...), ip=Depends(client_ip)):
+    # Sign-up has to say whether a username is free; the limit stops it being
+    # used to list every account.
+    key = f'checkusername_ip:{ip}' if ip else 'checkusername_global'
+    if rate_limited(key, 30 if ip else 300, 60):
+        raise HTTPException(status_code=429, detail='Too many checks. Slow down a little.')
+    username = str(data.get('username') or '').strip()
+    if not username or len(username) > 50:
+        return {'exists': False}
     return {'exists': fetch_one('SELECT user_id FROM users WHERE username = %s', (username,)) is not None}
+
+
+EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+USERNAME_RE = re.compile(r'^[a-z0-9_.]{3,30}$')
+GENDERS = {'female', 'male', ''}
+
+
+def bad_request(message):
+    raise HTTPException(status_code=400, detail=message)
+
+
+def clean_signup(data: dict) -> dict:
+    """Validate every sign-up field on the server; the browser's checks are only a convenience."""
+    email = normalize_email(data.get('email'))
+    if len(email) > 100 or not EMAIL_RE.match(email):
+        bad_request('Enter a valid email address.')
+
+    username = str(data.get('username') or '').strip().lower()
+    if not USERNAME_RE.match(username):
+        bad_request('Usernames are 3 to 30 characters: lowercase letters, numbers, dots and underscores.')
+
+    names = {}
+    for field, label in (('firstName', 'First name'), ('lastName', 'Last name')):
+        value = ' '.join(str(data.get(field) or '').split())
+        if not 1 <= len(value) <= 100:
+            bad_request(f'{label} must be 1 to 100 characters.')
+        names[field] = value
+
+    try:
+        birthday = date.fromisoformat(str(data.get('birthday') or ''))
+    except ValueError:
+        bad_request('Enter your birthdate.')
+    if not date(1900, 1, 1) <= birthday <= date.today():
+        bad_request('Enter a real birthdate.')
+
+    gender = str(data.get('gender') or '').strip().lower()
+    if gender not in GENDERS:
+        bad_request('Choose a gender from the list, or leave it blank.')
+
+    password = str(data.get('user_password') or '')
+    problem = password_problem(password, username, email)
+    if problem:
+        bad_request(problem)
+
+    return {'email': email, 'username': username, 'birthday': birthday, 'gender': gender or None,
+            'password': password, **names}
 
 
 @app.post('/createaccount')
 def create_account(data: dict = Body(...)):
-    email = normalize_email(data.get('email'))
-    username = str(data.get('username') or '').strip()
-    password = str(data.get('user_password') or '')
+    fields = clean_signup(data)
+    email = fields['email']
 
-    if not r.get(f'verified_email:{email}'):
-        raise HTTPException(status_code=403, detail='Email address has not been verified')
-    if not username or len(password) < 8:
-        raise HTTPException(status_code=400, detail='Username and a password of at least 8 characters are required')
+    given = str(data.get('signup_token') or '')
+    if not given or len(given) > 128:
+        raise HTTPException(status_code=403, detail='Your email check has expired. Start sign-up again.')
+
+    # Checked before the token is spent, so a taken username can simply be changed.
+    if fetch_one('SELECT user_id FROM users WHERE username = %s', (fields['username'],)):
+        raise HTTPException(status_code=409, detail='That username is taken. Try another.')
+
+    # The sign-up token proves this browser entered the emailed code. GET+DEL run
+    # as one transaction, so the token can only be used once.
+    pipe = r.pipeline()
+    pipe.get(f'signup_token:{email}')
+    pipe.delete(f'signup_token:{email}')
+    expected = pipe.execute()[0]
+    if not expected or not hmac.compare_digest(expected, _token_hash(given)):
+        raise HTTPException(status_code=403, detail='Your email check has expired. Start sign-up again.')
 
     with transaction() as cur:
-        cur.execute('SELECT user_id FROM users WHERE username = %s OR email = %s FOR UPDATE', (username, email))
+        cur.execute('SELECT user_id FROM users WHERE username = %s OR email = %s FOR UPDATE', (fields['username'], email))
         if cur.fetchall():
-            raise HTTPException(status_code=409, detail='Username or email already in use')
+            raise HTTPException(status_code=409, detail='That username or email was just taken. Start sign-up again.')
 
         # The account type is decided here, never by the client.
         cur.execute("SELECT category_id FROM user_categories WHERE category_name = 'end_users'")
@@ -336,57 +603,169 @@ def create_account(data: dict = Body(...)):
             ''',
             (
                 category['category_id'],
-                data.get('birthday'),
-                data.get('firstName'),
-                data.get('lastName'),
-                data.get('gender'),
+                fields['birthday'],
+                fields['firstName'],
+                fields['lastName'],
+                fields['gender'],
                 email,
-                username,
-                hash_password(password),
+                fields['username'],
+                hash_password(fields['password']),
             )
         )
-    r.delete(f'verified_email:{email}')
 
-    return True
+    return {'success': True}
+
+
+# Failed log-ins allowed per window. Only failures count, so people who log in
+# often are never slowed down.
+LOGIN_FAILS_PER_IP_AND_USER = (10, 15 * 60)   # one visitor guessing one account
+LOGIN_FAILS_PER_IP = (100, 15 * 60)           # one visitor spraying many accounts
+LOGIN_FAILS_PER_USER = (50, 60 * 60)          # many visitors guessing one account
+
+
+def login_limit_keys(username, ip):
+    user = username.strip().lower()  # usernames compare case-insensitively in MySQL
+    keys = [(f'login_fail:user:{user}', *LOGIN_FAILS_PER_USER)]
+    if ip:
+        keys.append((f'login_fail:ipuser:{ip}:{user}', *LOGIN_FAILS_PER_IP_AND_USER))
+        keys.append((f'login_fail:ip:{ip}', *LOGIN_FAILS_PER_IP))
+    return keys
 
 
 @app.post('/verifylogin')
-def verify_login(data: dict = Body(...)):
-    username = str(data.get('username') or '')
-    user_password = str(data.get('user_password') or '')
+def verify_login(data: dict = Body(...), ip=Depends(client_ip)):
+    username = str(data.get('username') or '')[:100]
+    user_password = str(data.get('user_password') or '')[:1024]
+    keys = login_limit_keys(username, ip)
 
-    if rate_limited(f'login_attempts:{username}', 10, 900):
+    if any(count(key) >= limit for key, limit, _ in keys):
         raise HTTPException(status_code=429, detail='Too many login attempts. Try again later.')
 
     user = fetch_one('SELECT user_id, user_password FROM users WHERE username = %s', (username,))
-
-    stored = user['user_password'] if user else None
-    if stored and not stored.startswith('scrypt$'):
-        # Legacy plain-text password: check it the way the old code did, inside
-        # MySQL. The table's collation ignores case and accents, so users who
-        # always typed it that way can still get in. It is re-hashed below with
-        # exactly what they typed, and compared exactly from then on.
-        ok = fetch_one(
-            'SELECT user_id FROM users WHERE user_id = %s AND user_password = %s',
-            (user['user_id'], user_password)
-        ) is not None
-    else:
-        ok = bool(stored) and verify_password(user_password, stored)
+    # Always run one scrypt check, even for unknown usernames.
+    ok = verify_password(user_password, user['user_password'] if user else _DUMMY_HASH) and user is not None
 
     if not ok:
+        for key, _, window in keys:
+            hit(key, window)
+        log.info('Failed login for %r from %s', username, ip or 'unknown IP')
         return {'correct_password': False}
 
-    if not user['user_password'].startswith('scrypt$'):
-        execute(
-            'UPDATE users SET user_password = %s WHERE user_id = %s',
-            (hash_password(user_password), user['user_id'])
-        )
+    if ip:
+        clear(f'login_fail:ipuser:{ip}:{username.strip().lower()}')
+
+    if needs_rehash(user['user_password']):
+        execute('UPDATE users SET user_password = %s WHERE user_id = %s',
+                (hash_password(user_password), user['user_id']))
 
     return {
         'correct_password': True,
         'user_id': user['user_id'],
-        'token': issue_token(user['user_id']),
+        'token': create_session(user['user_id']),
     }
+
+
+RESET_TTL_SECONDS = 30 * 60
+
+
+def send_reset_email(to_email, token):
+    send_email(
+        to_email,
+        'Reset your Notable password',
+        'Someone asked to reset the password for your Notable account. '
+        'If it was you, open this link within 30 minutes:\n\n'
+        f'{APP_URL}/resetpassword?token={token}\n\n'
+        "If you didn't ask, ignore this email. Your password won't change.",
+    )
+
+
+def send_password_changed_email(to_email):
+    send_email(
+        to_email,
+        'Your Notable password was changed',
+        'The password for your Notable account was just changed, and every device was logged out.\n\n'
+        "If this wasn't you, reset your password straight away from the log-in page.",
+    )
+
+
+FORGOT_REPLY = {'success': True}
+
+
+@app.post('/forgot_password')
+def forgot_password(background: BackgroundTasks, data: dict = Body(...), ip=Depends(client_ip)):
+    identifier = str(data.get('identifier') or '').strip().lower()[:100]
+    if not identifier:
+        bad_request('Enter your username or email.')
+
+    # Limits are applied silently: the reply never changes, so it reveals nothing.
+    if (ip and rate_limited(f'forgot_ip:{ip}', 10, 3600)) or rate_limited(f'forgot_id:{identifier}', 3, 3600):
+        return FORGOT_REPLY
+
+    user = fetch_one('SELECT user_id, email FROM users WHERE email = %s OR username = %s LIMIT 1',
+                     (identifier, identifier))
+    if user and user['email']:
+        token = secrets.token_urlsafe(32)
+        with transaction() as cur:
+            cur.execute('DELETE FROM password_resets WHERE user_id = %s', (user['user_id'],))
+            cur.execute(
+                'INSERT INTO password_resets (token_hash, user_id, expires_at) '
+                'VALUES (%s, %s, UTC_TIMESTAMP() + INTERVAL %s SECOND)',
+                (_token_hash(token), user['user_id'], RESET_TTL_SECONDS)
+            )
+        # Sent after the reply, so response time doesn't show whether an account matched.
+        background.add_task(send_reset_email, user['email'], token)
+    return FORGOT_REPLY
+
+
+@app.post('/reset_password')
+def reset_password(background: BackgroundTasks, data: dict = Body(...), ip=Depends(client_ip)):
+    if rate_limited(f'reset_ip:{ip}' if ip else 'reset_global', 20 if ip else 200, 3600):
+        raise HTTPException(status_code=429, detail='Too many attempts. Try again later.')
+
+    token = str(data.get('token') or '')
+    password = str(data.get('password') or '')
+    invalid = 'This reset link is invalid or has expired. Ask for a new one.'
+    if not token or len(token) > 128:
+        bad_request(invalid)
+
+    row = fetch_one(
+        'SELECT u.user_id, u.username, u.email FROM password_resets pr '
+        'JOIN users u ON u.user_id = pr.user_id '
+        'WHERE pr.token_hash = %s AND pr.expires_at > UTC_TIMESTAMP()',
+        (_token_hash(token),)
+    )
+    if not row:
+        bad_request(invalid)
+
+    problem = password_problem(password, row['username'] or '', row['email'] or '')
+    if problem:
+        bad_request(problem)
+
+    with transaction() as cur:
+        # Consume the link; if another request already did, stop.
+        cur.execute('DELETE FROM password_resets WHERE token_hash = %s', (_token_hash(token),))
+        if cur.rowcount != 1:
+            bad_request(invalid)
+        cur.execute('DELETE FROM password_resets WHERE user_id = %s', (row['user_id'],))
+        cur.execute('UPDATE users SET user_password = %s WHERE user_id = %s',
+                    (hash_password(password), row['user_id']))
+        cur.execute('DELETE FROM user_sessions WHERE user_id = %s', (row['user_id'],))
+
+    clear(f"login_fail:user:{(row['username'] or '').lower()}")
+    background.add_task(send_password_changed_email, row['email'])
+    return {'success': True}
+
+
+@app.post('/logout')
+def logout(authorization: str = Header(default='')):
+    revoke_session(bearer_token(authorization))
+    return {'success': True}
+
+
+@app.post('/logout_all')
+def logout_all(user_id: int = Depends(current_user)):
+    revoke_all_sessions(user_id)
+    return {'success': True}
 
 
 # -------------------------CREATE FOLDER/ MY STACKS  ROUTES---------------------------#
@@ -852,6 +1231,34 @@ def _move_inline_images(table, key, column):
 
 
 def run_schema_updates():
+    execute(
+        '''
+        CREATE TABLE IF NOT EXISTS password_resets (
+            token_hash CHAR(64) NOT NULL PRIMARY KEY,
+            user_id INT NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT (UTC_TIMESTAMP()),
+            expires_at DATETIME NOT NULL,
+            KEY password_resets_user (user_id),
+            CONSTRAINT password_resets_user_fk FOREIGN KEY (user_id)
+                REFERENCES users (user_id) ON DELETE CASCADE
+        )
+        '''
+    )
+    execute(
+        '''
+        CREATE TABLE IF NOT EXISTS user_sessions (
+            token_hash CHAR(64) NOT NULL PRIMARY KEY,
+            user_id INT NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT (UTC_TIMESTAMP()),
+            expires_at DATETIME NOT NULL,
+            KEY user_sessions_user (user_id),
+            KEY user_sessions_expires (expires_at),
+            CONSTRAINT user_sessions_user_fk FOREIGN KEY (user_id)
+                REFERENCES users (user_id) ON DELETE CASCADE
+        )
+        '''
+    )
+
     if not _column('card_stack_questions', 'image'):
         execute('ALTER TABLE card_stack_questions ADD COLUMN image LONGTEXT NULL')
 

@@ -1,7 +1,8 @@
 import type {Route} from './+types/home'
 import { useState, useRef, useEffect } from "react";
-import { Link, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
+import { Link, useBlocker, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
 import {AnimatePresence, motion} from 'framer-motion'
+import { ConfirmDialog } from '../components/feedback'
 import '../app.css';
 
 // ?cards=12,15 studies just those cards (e.g. the ones you missed last time).
@@ -152,11 +153,20 @@ function QuizPage(){
         }
     }, [answerTrack])
 
+    // Leaving mid-test throws away the marks (they're saved at the end), so any way
+    // out (nav links, Back, Escape) asks first. Going to the results page is the
+    // normal finish and is never blocked.
+    const blocker = useBlocker(({currentLocation, nextLocation}) =>
+        track && answerTrack.length > 0 &&
+        !nextLocation.pathname.startsWith('/main/quiz/results') &&
+        currentLocation.pathname + currentLocation.search !== nextLocation.pathname + nextLocation.search
+    )
+
     // Keyboard: Space/Enter flips; in tracked mode ← marks wrong, → marks right,
     // Backspace undoes; otherwise ← / → move between cards.
     const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {})
     keyHandler.current = (event: KeyboardEvent) => {
-        if (completed || cards.length === 0) return
+        if (completed || cards.length === 0 || blocker.state === 'blocked') return
         if (event.ctrlKey || event.metaKey || event.altKey) return
         const target = event.target as HTMLElement | null
         if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -176,9 +186,6 @@ function QuizPage(){
             event.preventDefault()
             undo()
         } else if (event.key === 'Escape') {
-            // Marks aren't saved until the end, so check before throwing them away.
-            if (track && answerTrack.length > 0 &&
-                !window.confirm(`Leave now? Your ${answerTrack.length} marked ${answerTrack.length === 1 ? "card" : "cards"} won't be saved.`)) return
             navigate('/main/mystack')
         }
     }
@@ -398,6 +405,16 @@ function QuizPage(){
                 </p>
             </div>
             }
+            <ConfirmDialog
+                open={blocker.state === 'blocked'}
+                title="Leave this test?"
+                body={`You've marked ${answerTrack.length} ${answerTrack.length === 1 ? "card" : "cards"}. Your score is only saved when you finish, so these marks will be lost.`}
+                cancelLabel="Keep studying"
+                confirmLabel="Leave anyway"
+                icon="bi-box-arrow-left"
+                onCancel={() => blocker.reset?.()}
+                onConfirm={() => blocker.proceed?.()}
+            />
         </div>
     )
 }

@@ -3,6 +3,7 @@ import notable_logo from '../images/notable_logo.png'
 import { Link, NavLink, Outlet, Form, redirect, useNavigate } from "react-router";
 import { useState } from "react";
 import {API_URL} from '../config.js'
+import { Toast } from '../components/feedback'
 
 
 export function meta({}: Route.MetaArgs) {
@@ -44,12 +45,14 @@ export default function MainApp(){
     const [showNav, setShowNav] = useState(false)
     const [searchQuery, setSearchQuery] = useState("")
     const [creating, setCreating] = useState(false)
+    const [createError, setCreateError] = useState<string | null>(null)
     const navigate = useNavigate()
 
     // "New stack" works from any page: make a blank stack and open the editor.
     async function createStack() {
         if (creating) return
         setCreating(true)
+        setCreateError(null)
         setShowNav(false)
         try {
             const response = await fetch(`${API_URL}/createstack`, {
@@ -64,7 +67,7 @@ export default function MainApp(){
             const {id} = await response.json()
             navigate(`/main/mystack/${id}`)
         } catch {
-            alert("Couldn't create a stack. Please try again.")
+            setCreateError("We couldn't create a new stack. Check your connection and try again.")
         } finally {
             setCreating(false)
         }
@@ -127,6 +130,13 @@ export default function MainApp(){
             <div className="library-outlet">
                 <Outlet context={{searchQuery}} />
             </div>
+            {createError &&
+                <Toast
+                    message={createError}
+                    actionLabel="Try again"
+                    onAction={createStack}
+                    onClose={() => setCreateError(null)}
+                />}
         </div>
     )
 }

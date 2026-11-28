@@ -17,20 +17,31 @@ export async function action({request, params} : Route.ActionArgs){
         return new Response("Unsupported Media Type", {status: 415})
     }
 
-    const {getToken, BACKEND_URL} = await import("../sessions.server")
+    const {getToken, backendHeaders, BACKEND_URL} = await import("../sessions.server")
     const token = await getToken(request)
 
-    const upstream = await fetch(`${BACKEND_URL}/${params["*"]}`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            ...(token ? {Authorization: `Bearer ${token}`} : {})
-        },
-        body: await request.text()
-    })
+    let upstream: Response
+    try {
+        upstream = await fetch(`${BACKEND_URL}/${params["*"]}`, {
+            method: "POST",
+            headers: backendHeaders(request, token),
+            body: await request.text()
+        })
+    } catch (error) {
+        // Backend unreachable: answer in the same JSON shape so pages can show a message.
+        console.error(`Backend unreachable for /${params["*"]}`, error)
+        return Response.json(
+            {detail: "Notable's server can't be reached right now."},
+            {status: 502, headers: {"Cache-Control": "no-store"}}
+        )
+    }
 
     return new Response(upstream.body, {
         status: upstream.status,
-        headers: {"Content-Type": upstream.headers.get("Content-Type") ?? "application/json"}
+        headers: {
+            "Content-Type": upstream.headers.get("Content-Type") ?? "application/json",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff"
+        }
     })
 }
