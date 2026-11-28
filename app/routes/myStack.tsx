@@ -3,6 +3,7 @@ import { useState, useRef, useEffect, type FormEvent, type ReactNode, type DragE
 import { Link, useLoaderData, useNavigate, useOutletContext, useSearchParams } from "react-router"
 import {API_URL, LIMITS} from '../config.js'
 import Generate from '../components/generating'
+import { NotesGenerator, type DraftCard } from '../components/notesGenerator'
 
 
 export async function loader({request} : Route.LoaderArgs){
@@ -139,6 +140,7 @@ export default function MyFlashcards(){
     const [stacks, setStacks] = useState<Stack[]>()
     const [loadError, setLoadError] = useState(false)
     const [dialog, setDialog] = useState<Dialog | null>(null)
+    const [notesOpen, setNotesOpen] = useState(false)
     const aiPromptRef = useRef<HTMLInputElement>(null)
     const [isGenerating, setIsGenerating] = useState<boolean>(false)
     const [generateError, setGenerateError] = useState<string | null>(null)
@@ -272,6 +274,19 @@ export default function MyFlashcards(){
         }
     }
 
+    // New stack (in the open folder, if any) holding these cards, then open it.
+    async function createWithCards(title: string, description: string, cards: DraftCard[]) {
+        const created = await post('/createstack', {
+            stack_title: title,
+            stack_description: description,
+            bg_color: defaultColors.bg_color,
+            border_color: defaultColors.border_color,
+            folder_id: openFolder?.folder_id ?? null
+        })
+        await post('/add_multiple_cards', {stack_id: created.id, cards: cards})
+        navigate(`/main/mystack/${created.id}`)
+    }
+
     async function generateAIStack(event?: FormEvent<HTMLFormElement>, topic?: string){
         event?.preventDefault()
         const input = aiPromptRef.current
@@ -296,15 +311,7 @@ export default function MyFlashcards(){
             const stack_title = String(result.response.stackTitle ?? '').slice(0, LIMITS.title);
             const stack_description = String(result.response.stackDescription ?? '').slice(0, LIMITS.description);
 
-            const created = await post('/createstack', {
-                stack_title: stack_title,
-                stack_description: stack_description,
-                bg_color: defaultColors.bg_color,
-                border_color: defaultColors.border_color,
-                folder_id: openFolder?.folder_id ?? null
-            })
-            await post('/add_multiple_cards', {stack_id: created.id, cards: cards})
-            navigate(`/main/mystack/${created.id}`)
+            await createWithCards(stack_title, stack_description, cards)
         } catch (err) {
             setGenerateError(err instanceof Error
                 ? err.message
@@ -500,6 +507,8 @@ export default function MyFlashcards(){
     return(
         <div className="lib">
             {isGenerating && <Generate />}
+            {notesOpen &&
+                <NotesGenerator onClose={() => setNotesOpen(false)} onCreate={createWithCards} />}
             {renderDialog()}
 
             <header className="lib-hero">
@@ -535,7 +544,9 @@ export default function MyFlashcards(){
                             {generateError}
                           </p>
                         : <p id="library-generate-hint" className="lib-hero-alt">
-                            AI writes the cards for you. Or{" "}
+                            AI writes the cards for you. Have notes?{" "}
+                            <button type="button" onClick={() => setNotesOpen(true)}>Make cards from your notes</button>
+                            {" "}· or{" "}
                             <button type="button" onClick={createNewStack}>start a blank stack</button>
                           </p>}
                 </div>
@@ -586,7 +597,10 @@ export default function MyFlashcards(){
                     <section className="lib-panel lib-start" aria-labelledby="lib-start-heading">
                         <Sparkle className="lib-sparkle-d" />
                         <h2 id="lib-start-heading">Make your first stack</h2>
-                        <p>Pick a topic and we'll write the cards. You can edit every one.</p>
+                        <p>
+                            Pick a topic and we'll write the cards. You can edit every one.{" "}
+                            <button type="button" className="lib-start-notes" onClick={() => setNotesOpen(true)}>Or use your own notes</button>
+                        </p>
                         <div className="lib-starters">
                             {STARTERS.map(starter => (
                                 <button
