@@ -67,7 +67,7 @@ export default function MainApp(){
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({
                     stack_title: '', stack_description: '',
-                    bg_color: '#C2E2FA', border_color: '#31A1F5'
+                    bg_color: '#C5E4F8', border_color: '#5BA8DC'
                 })
             })
             if (!response.ok) throw new Error()

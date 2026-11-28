@@ -1,8 +1,9 @@
 import type { Route } from "./+types/home";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useId, type ReactNode } from "react";
 import {motion, AnimatePresence } from 'framer-motion'
 import { Link, useLoaderData } from "react-router";
 import {API_URL, LIMITS} from '../config.js'
+import { SPARKLE } from '../components/quizChrome'
 
 
 export async function loader({params, request} : Route.LoaderArgs){
@@ -16,13 +17,74 @@ export async function loader({params, request} : Route.LoaderArgs){
         stack_description: jsonified[0].stack_description,
         stack_id: stack_id,
         user_id: user_id,
-        bg_color: jsonified[0].bg_color || '#C2E2FA',
-        border_color: jsonified[0].border_color || '#31A1F5',
+        bg_color: jsonified[0].bg_color || '#C5E4F8',
+        border_color: jsonified[0].border_color || '#5BA8DC',
         cover_image: jsonified[0].cover_image || '',
-        tags: (jsonified[0].tags || []) as string[]
+        tags: (jsonified[0].tags || []) as string[],
+        folder_id: (jsonified[0].folder_id ?? null) as number | null
     }
 
     return myStackInfo
+}
+
+type Card = {
+    card_id: number
+    question: string
+    answer: string
+    image?: string | null
+}
+
+type Folder = {folder_id: number, folder_name: string}
+
+// Notable's pastels. border_color is kept for older screens that still read it.
+const COLORS = [
+    {name: 'Mint', bg: '#C8F0E4', border: '#5DBF9F'},
+    {name: 'Sky', bg: '#C5E4F8', border: '#5BA8DC'},
+    {name: 'Peach', bg: '#FFD4C8', border: '#E68A72'},
+    {name: 'Lemon', bg: '#FFE9A8', border: '#E0B84A'},
+    {name: 'Lilac', bg: '#E4DCF7', border: '#9C88D6'},
+]
+
+// Text boxes grow with their text. Browsers with field-sizing do it in CSS.
+const growsInCss = typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content')
+function grow(element: HTMLTextAreaElement | null){
+    if (!element || growsInCss) return
+    element.style.height = 'auto'
+    element.style.height = `${element.scrollHeight}px`
+}
+
+// "question - answer" per line. The first separator found on a line wins, so
+// answers can still contain dashes or colons.
+const SEPARATORS = ['\t', ' - ', ' – ', ' — ', ' = ', ': ']
+export function parseCardList(text: string){
+    const cards: {question: string, answer: string}[] = []
+    let missingAnswer = 0
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim()
+        if (!line) continue
+        let question = line
+        let answer = ''
+        for (const separator of SEPARATORS) {
+            const at = line.indexOf(separator)
+            if (at > 0) {
+                question = line.slice(0, at).trim()
+                answer = line.slice(at + separator.length).trim()
+                break
+            }
+        }
+        if (!answer) missingAnswer += 1
+        cards.push({question: question.slice(0, LIMITS.cardText), answer: answer.slice(0, LIMITS.cardText)})
+    }
+    return {cards, missingAnswer}
+}
+
+function cardIssue(card: Card){
+    const question = (card.question ?? '').trim() !== '' || !!card.image
+    const answer = (card.answer ?? '').trim() !== ''
+    if (!question && !answer) return 'Empty card'
+    if (!question) return 'No question yet'
+    if (!answer) return 'No answer yet'
+    return null
 }
 
 export default function CreateStack(){
@@ -37,30 +99,8 @@ export default function CreateStack(){
         cover_image: string
     }
 
-    const colors = [
-        {
-            bg: '#FFACAC',
-            border: '#D65555'
-        },
-        {
-            bg: '#CBF3BB',
-            border: '#6BAB52'
-        },
-        {
-            bg: '#E1ABE8',
-            border: '#AC4DB8'
-        },
-        {
-            bg: '#fffbff',
-            border: '#eaeaea'
-        },
-        {
-            bg: '#C2E2FA',
-            border: '#31A1F5'
-        }
-    ]
-
     const tagInputRef = useRef<HTMLInputElement>(null)
+    const titleRef = useRef<HTMLInputElement>(null)
 
     const [myStack, setMyStack] = useState<Stack>(
         {
@@ -74,20 +114,6 @@ export default function CreateStack(){
         }
     )
 
-    const colorElements = colors.map((color) => {
-        const selected = !myStack.cover_image && myStack.bg_color === color.bg
-        return(
-            <button
-                type="button"
-                key={color.bg}
-                onClick={() => editColor(color.bg, color.border)}
-                style={{backgroundColor: color.bg}}
-                className={`editor-swatch${selected ? " editor-swatch-on" : ""}`}
-                aria-label={`Use stack color ${color.bg}`}
-                aria-pressed={selected}
-            />
-        )
-    })
     const card = {
         card_id : 0,
         question: '',
@@ -95,45 +121,43 @@ export default function CreateStack(){
         answer: ''
     }
 
-    const [title, setTitle] = useState('Untitled Stack');
-    const [description, setDescription] = useState('')
     const [tags, setTags] = useState<string[]>(card_stack.tags);
+    const [folders, setFolders] = useState<Folder[]>([])
+    const [folderId, setFolderId] = useState<number | null>(card_stack.folder_id)
     // The card nearest the top of the page, highlighted in the number rail.
     const mainRef = useRef<HTMLDivElement>(null)
     const [activeCard, setActiveCard] = useState(0)
-    // Cards show as a grid of small cards, or as a list of wide ones with the
-    // question and answer side by side. The choice is kept per browser.
-    const [cardLayout, setCardLayout] = useState<'grid' | 'list'>('list')
-    useEffect(() => {
-        try {
-            if (localStorage.getItem('notable.cardLayout') === 'grid') setCardLayout('grid')
-        } catch {}
-    }, [])
-    function chooseLayout(layout: 'grid' | 'list'){
-        setCardLayout(layout)
-        try { localStorage.setItem('notable.cardLayout', layout) } catch {}
-    }
     // One message at a time at the bottom of the screen: an undo offer or a problem.
     type Toast = {message: string, tone: 'info' | 'error', undo?: () => void}
     const [toast, setToast] = useState<Toast | null>(null)
     // After adding or moving a card, which control to focus once it renders.
     const [focusTarget, setFocusTarget] = useState<{card_id: number, selector: string, block: ScrollLogicalPosition} | null>(null)
-    const [questions, setQuestions] = useState<any[]>([])
+    const [questions, setQuestions] = useState<Card[]>([])
+    const [cardsLoaded, setCardsLoaded] = useState(false)
     const [selectedCard, setSelectedCard] = useState<number | null>(null)
     const [gleamCard, setGleamCard] = useState<number | null>(null)
     const [dragIndex, setDragIndex] = useState<number | null>(null)
     const [dropIndex, setDropIndex] = useState<number | null>(null)
+    const [dialog, setDialog] = useState<'paste' | 'generate' | null>(null)
+    const [openMenu, setOpenMenu] = useState<number | null>(null)
+
+    const issues = questions
+        .map((question, index) => ({index, issue: cardIssue(question)}))
+        .filter((entry): entry is {index: number, issue: string} => entry.issue !== null)
+
     const questionCards = questions.map((question, index) => {
+        const issue = cardIssue(question)
+        const isLast = index === questions.length - 1
         return(
-            <motion.article
+            <motion.li
                 layout
                 key={question.card_id ?? index}
-                initial={{opacity:0}}
-                animate={{opacity: 1}}
+                initial={{opacity:0, y: 8}}
+                animate={{opacity: 1, y: 0}}
                 exit={{opacity: 0}}
                 id={index.toString()}
                 data-card-id={question.card_id}
-                className={`editor-card${selectedCard === index ? " editor-card-chosen" : ""}${gleamCard === index ? " editor-card-gleam" : ""}${dragIndex === index ? " editor-card-dragging" : ""}${dropIndex === index && dragIndex !== index ? " editor-card-drop" : ""}`}
+                className={`ed-card${selectedCard === index ? " ed-card-chosen" : ""}${gleamCard === index ? " ed-card-gleam" : ""}${dragIndex === index ? " ed-card-dragging" : ""}${dropIndex === index && dragIndex !== index ? " ed-card-drop" : ""}`}
                 onDragOver={(event) => {
                     if (dragIndex == null) return
                     event.preventDefault()
@@ -147,33 +171,14 @@ export default function CreateStack(){
                     setDropIndex((current) => current === index ? null : current)
                 }}
             >
-                <div className="editor-card-head">
-                    <p>{index + 1}</p>
-                    <div className="editor-card-tools">
-                        {/* Buttons work with touch and keyboard; dragging is a mouse extra */}
+                <div className="ed-card-head">
+                    <span className="ed-card-num">{index + 1}</span>
+                    {issue && <span className="ed-card-flag">{issue}</span>}
+                    <div className="ed-card-tools">
+                        {/* Dragging is a mouse extra; the ⋯ menu moves cards by touch and keyboard */}
                         <button
                             type="button"
-                            className="editor-card-move editor-card-move-up"
-                            aria-label={`Move card ${index + 1} up`}
-                            title="Move up"
-                            disabled={index === 0}
-                            onClick={() => moveCard(index, index - 1, 'button')}
-                        >
-                            <i className="bi bi-arrow-up" aria-hidden="true"></i>
-                        </button>
-                        <button
-                            type="button"
-                            className="editor-card-move editor-card-move-down"
-                            aria-label={`Move card ${index + 1} down`}
-                            title="Move down"
-                            disabled={index === questions.length - 1}
-                            onClick={() => moveCard(index, index + 1, 'button')}
-                        >
-                            <i className="bi bi-arrow-down" aria-hidden="true"></i>
-                        </button>
-                        <button
-                            type="button"
-                            className="editor-card-grip"
+                            className="ed-card-grip"
                             aria-hidden="true"
                             tabIndex={-1}
                             title="Drag to reorder"
@@ -188,72 +193,98 @@ export default function CreateStack(){
                                 setDropIndex(null)
                             }}
                         >
-                            <span className="editor-card-grip-bars" aria-hidden="true"></span>
+                            <i className="bi bi-grip-vertical"></i>
                         </button>
-                        <button
-                            type="button"
-                            className="editor-card-remove"
-                            aria-label={`Delete card ${index + 1}`}
-                            title="Delete card"
-                            onClick={() => deleteCard(index, question.card_id)}
+                        <Menu
+                            open={openMenu === index}
+                            onOpenChange={(open) => setOpenMenu(open ? index : null)}
+                            label={`Card ${index + 1} actions`}
+                            buttonClass="ed-card-menu-btn"
                         >
-                            <i className="bi bi-trash" aria-hidden="true"></i>
-                        </button>
+                            <button type="button" role="menuitem" disabled={index === 0}
+                                onClick={() => { setOpenMenu(null); moveCard(index, index - 1, 'button') }}>
+                                <i className="bi bi-arrow-up" aria-hidden="true"></i> Move up
+                            </button>
+                            <button type="button" role="menuitem" disabled={isLast}
+                                onClick={() => { setOpenMenu(null); moveCard(index, index + 1, 'button') }}>
+                                <i className="bi bi-arrow-down" aria-hidden="true"></i> Move down
+                            </button>
+                            <button type="button" role="menuitem" className="ed-menu-danger"
+                                onClick={() => { setOpenMenu(null); deleteCard(index, question.card_id) }}>
+                                <i className="bi bi-trash" aria-hidden="true"></i> Delete card
+                            </button>
+                        </Menu>
                     </div>
                 </div>
-                <label className="editor-field editor-field-question">
-                    <span className="editor-field-label">Question</span>
-                    <textarea
-                        placeholder="Type the question"
-                        value={question.question}
-                        maxLength={LIMITS.cardText}
-                        onChange={(e) => editCardField(index, question.card_id, 'question', e.target.value)}
-                    />
-                </label>
-                <div className="editor-photo">
-                    {question.image ?
-                        <>
-                            <img src={question.image} alt="" />
-                            <button
-                                type="button"
-                                className="editor-photo-remove"
-                                onClick={() => removePhoto(index, question.card_id)}
-                            >
-                                <i className="bi bi-x-lg" aria-hidden="true"></i>
-                                <span>Remove photo</span>
-                            </button>
-                        </> :
-                        <label className="editor-photo-add">
-                            <i className="bi bi-image" aria-hidden="true"></i>
-                            <span>Add photo</span>
-                            <input
-                                type="file"
-                                accept="image/*"
-                                className="sr-only"
-                                onChange={(e) => {
-                                    const file = e.target.files?.[0]
-                                    if (file) addPhoto(index, question.card_id, file)
-                                    e.target.value = ""
+                <div className="ed-sides">
+                    <div className="ed-side ed-side-q">
+                        <label className="ed-field">
+                            <span className="ed-side-label">Question</span>
+                            <textarea
+                                ref={grow}
+                                rows={1}
+                                placeholder="Type the question"
+                                value={question.question ?? ''}
+                                maxLength={LIMITS.cardText}
+                                onChange={(e) => { grow(e.target); editCardField(index, question.card_id, 'question', e.target.value) }}
+                            />
+                        </label>
+                        {question.image ?
+                            <figure className="ed-photo">
+                                <img src={question.image} alt="" />
+                                <button
+                                    type="button"
+                                    className="ed-photo-remove"
+                                    aria-label={`Remove the photo from card ${index + 1}`}
+                                    onClick={() => removePhoto(index, question.card_id)}
+                                >
+                                    <i className="bi bi-x-lg" aria-hidden="true"></i>
+                                </button>
+                            </figure> :
+                            <label className="ed-photo-add" title="Add a photo to the question">
+                                <i className="bi bi-image" aria-hidden="true"></i>
+                                <span>Photo</span>
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="sr-only"
+                                    aria-label={`Add a photo to card ${index + 1}`}
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0]
+                                        if (file) addPhoto(index, question.card_id, file)
+                                        e.target.value = ""
+                                    }}
+                                />
+                            </label>}
+                    </div>
+                    <div className="ed-side ed-side-a">
+                        <label className="ed-field">
+                            <span className="ed-side-label">Answer</span>
+                            <textarea
+                                ref={grow}
+                                rows={1}
+                                placeholder="Type the answer"
+                                value={question.answer ?? ''}
+                                maxLength={LIMITS.cardText}
+                                onChange={(e) => { grow(e.target); editCardField(index, question.card_id, 'answer', e.target.value) }}
+                                onKeyDown={(e) => {
+                                    // Tab out of the last answer starts the next card.
+                                    if (e.key === 'Tab' && !e.shiftKey && isLast) {
+                                        e.preventDefault()
+                                        addCard()
+                                    }
                                 }}
                             />
-                        </label>}
+                        </label>
+                    </div>
                 </div>
-                <label className="editor-field editor-field-answer">
-                    <span className="editor-field-label">Answer</span>
-                    <textarea
-                        placeholder="Type the answer"
-                        value={question.answer}
-                        maxLength={LIMITS.cardText}
-                        onChange={(e) => editCardField(index, question.card_id, 'answer', e.target.value)}
-                    />
-                </label>
-            </motion.article>
+            </motion.li>
         )
     })
 
     const tagsElements = tags.map((tag, index) => {
         return(
-            <span key={`${tag}-${index}`} className="editor-tag">
+            <span key={`${tag}-${index}`} className="ed-tag">
                 {tag}
                 <button
                     type="button"
@@ -333,11 +364,7 @@ export default function CreateStack(){
         if (!focusTarget) return
         const cardElement = document.querySelector(`[data-card-id="${focusTarget.card_id}"]`)
         if (!cardElement) return
-        let control = cardElement.querySelector<HTMLElement>(focusTarget.selector)
-        // A move button is disabled at either end of the list: use its partner.
-        if (control instanceof HTMLButtonElement && control.disabled) {
-            control = cardElement.querySelector<HTMLElement>('.editor-card-move:not(:disabled)')
-        }
+        const control = cardElement.querySelector<HTMLElement>(focusTarget.selector)
         control?.focus({preventScroll: true})
         cardElement.scrollIntoView({block: focusTarget.block, behavior: 'smooth'})
         setFocusTarget(null)
@@ -485,9 +512,8 @@ export default function CreateStack(){
         setDropIndex(null)
         setSelectedCard(to)
         if (via === 'button') {
-            // Keep focus on the same arrow so you can press it again.
-            const selector = to < from ? '.editor-card-move-up' : '.editor-card-move-down'
-            setFocusTarget({card_id: movedId, selector, block: 'nearest'})
+            // Keep focus on the moved card's menu so you can move it again.
+            setFocusTarget({card_id: movedId, selector: '.ed-card-menu-btn', block: 'nearest'})
         }
     }
 
@@ -690,165 +716,389 @@ export default function CreateStack(){
         }, 1500)
     }, [myStack.stack_title, myStack.stack_description])
 
-    //Get cards 
+    //Get cards
     useEffect(() => {
         async function getCards(){
-            const response = await fetch(`${API_URL}/getcards`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({stack_id : myStack.stack_id})
-                }
-            )
-
-            const cards = await response.json()
-
-            setQuestions(cards)
+            try {
+                const response = await fetch(`${API_URL}/getcards`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type' : 'application/json'
+                        },
+                        body: JSON.stringify({stack_id : myStack.stack_id})
+                    }
+                )
+                const cards = await response.json()
+                if (Array.isArray(cards)) setQuestions(cards)
+            } finally {
+                setCardsLoaded(true)
+            }
         }
 
         getCards()
     }, [])
 
+    // Folders for the folder picker.
+    useEffect(() => {
+        fetch(`${API_URL}/getfolders`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
+            .then(response => response.ok ? response.json() : null)
+            .then(result => { if (Array.isArray(result?.response)) setFolders(result.response) })
+            .catch(() => {})
+    }, [])
+
+    // A brand-new stack starts with the cursor in its name.
+    useEffect(() => {
+        if (!card_stack.stack_title) titleRef.current?.focus()
+    }, [])
+
+    // Ctrl/Cmd + Enter adds a card from anywhere on the page.
+    const addCardRef = useRef(addCard)
+    addCardRef.current = addCard
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !document.querySelector('dialog[open]')) {
+                event.preventDefault()
+                addCardRef.current()
+            }
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+    }, [])
+
+    async function chooseFolder(next: number | null){
+        const previous = folderId
+        setFolderId(next)
+        const response = await save('folder', 'movestack', {stack_id: myStack.stack_id, folder_id: next})
+        if (!response?.ok) {
+            setFolderId(previous)
+            setToast({tone: 'error', message: `Folder not changed: ${failedSaves.current.get('folder') ?? 'please try again'}`})
+        }
+    }
+
+    // Adds several finished cards at once (a pasted list or AI cards).
+    async function addCards(cards: {question: string, answer: string}[]){
+        const response = await save('addcards', 'add_multiple_cards', {stack_id: myStack.stack_id, cards})
+        if (!response?.ok) throw new Error(failedSaves.current.get('addcards') ?? "Couldn't add those cards.")
+        const result = await response.json()
+        const created: Card[] = result.cards ?? []
+        setQuestions(prev => [...prev, ...created])
+        if (created[0]) setFocusTarget({card_id: created[0].card_id, selector: '.ed-card-num', block: 'start'})
+        setToast({tone: 'info', message: `Added ${created.length} ${created.length === 1 ? 'card' : 'cards'}.`})
+    }
+
+    async function generateCards(topic: string){
+        const response = await fetch(`${API_URL}/api/ai`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt: topic})
+        })
+        const result = await response.json().catch(() => null)
+        if (!response.ok) throw new Error(typeof result?.detail === 'string' ? result.detail : "Couldn't generate cards. Please try again.")
+        const cards = (result.response.cards as {question: unknown, answer: unknown}[])
+            .slice(0, LIMITS.bulkCards)
+            .map(card => ({
+                question: String(card.question ?? '').slice(0, LIMITS.cardText),
+                answer: String(card.answer ?? '').slice(0, LIMITS.cardText)
+            }))
+        // An unnamed stack takes the AI's title and description.
+        if (!myStack.stack_title.trim()) {
+            setMyStack(prev => ({
+                ...prev,
+                stack_title: String(result.response.stackTitle ?? topic).slice(0, LIMITS.title),
+                stack_description: prev.stack_description || String(result.response.stackDescription ?? '').slice(0, LIMITS.description)
+            }))
+        }
+        await addCards(cards)
+    }
+
+    const folderName = folders.find(folder => folder.folder_id === folderId)?.folder_name
+    const deckColor = myStack.bg_color || '#C5E4F8'
+    const colorName = myStack.cover_image ? 'Photo' : COLORS.find(color => color.bg.toLowerCase() === deckColor.toLowerCase())?.name ?? 'Colour'
+    const hasCards = questions.length > 0
+    const savedLabel = saveStatus === 'error' ? `Not saved: ${saveError}` : saveStatus === 'saving' ? 'Saving…' : 'Saved'
+    const [colorOpen, setColorOpen] = useState(false)
+    const [folderOpen, setFolderOpen] = useState(false)
 
     return(
-        <div className="editor">
-            <div className="editor-main" ref={mainRef}>
-                <section className="editor-card editor-stack" aria-label="Stack details">
-                    <header className="editor-head">
-                        <div
-                            className="editor-cover"
-                            style={myStack.cover_image
-                                ? {backgroundImage: `url(${myStack.cover_image})`}
-                                : {backgroundColor: myStack.bg_color}}
-                            aria-hidden="true"
-                        ></div>
-                        <div>
-                            <h1>{myStack.stack_title === '' ? 'Create a stack' : 'Edit stack'}</h1>
-                            <p role="status" className={saveStatus === 'error' ? 'editor-save-error' : undefined}>
-                                {saveStatus === 'error' ? `Not saved: ${saveError}` : saveStatus === 'saving' ? 'Saving…' : 'Saved'}
-                                {' · '}{questions.length} {questions.length === 1 ? 'card' : 'cards'}
+        <div className="ed" style={{'--deck': deckColor} as React.CSSProperties}>
+            <div className="ed-scroll" ref={mainRef}>
+                <header className="ed-hero">
+                    <div className="ed-hero-inner">
+                        <div className="ed-hero-top">
+                            <Link to="/main/mystack" className="ed-back">
+                                <i className="bi bi-arrow-left" aria-hidden="true"></i>
+                                My stacks
+                            </Link>
+                            <p role="status" className="ed-saved" data-state={saveStatus}>
+                                <i className={`bi ${saveStatus === 'error' ? 'bi-exclamation-circle' : saveStatus === 'saving' ? 'bi-arrow-repeat' : 'bi-check2'}`} aria-hidden="true"></i>
+                                {savedLabel}
+                                <span aria-hidden="true">·</span>
+                                {questions.length} {questions.length === 1 ? 'card' : 'cards'}
                             </p>
                         </div>
-                        <Link className="editor-study" to={`/main/quiz/${myStack.stack_id}`}>Study</Link>
-                    </header>
 
-                    <label className="sr-only" htmlFor="editor-title">Stack title</label>
-                    <input
-                        id="editor-title"
-                        className="editor-title"
-                        value={myStack.stack_title}
-                        type="text"
-                        placeholder="Title"
-                        maxLength={LIMITS.title}
-                        onChange={(e) => setMyStack( prev => ({...prev, stack_title : e.target.value }))}
-                    />
-                    <label className="sr-only" htmlFor="editor-description">Stack description</label>
-                    <input
-                        id="editor-description"
-                        className="editor-desc"
-                        value={myStack.stack_description}
-                        onChange={(e) => setMyStack( prev => ({...prev, stack_description : e.target.value }))}
-                        type="text"
-                        placeholder="Add a description"
-                        maxLength={LIMITS.description}
-                    />
-
-                    <div className="editor-toolbar">
-                        <div className="editor-tags">
-                            <input
-                                ref={tagInputRef}
-                                aria-label="Add a tag (press Enter)"
-                                maxLength={LIMITS.tagLength}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ',') {
-                                        e.preventDefault()
-                                        enterTag((e.target as HTMLInputElement).value)
-                                    }
-                                }}
-                                placeholder="Add a tag"
-                            />
-                            {tagsElements}
-                        </div>
-                        <div className="editor-swatches" aria-label="Cover">
-                            {colorElements}
-                            <label className={`editor-cover-upload${myStack.cover_image ? " editor-swatch-on" : ""}`}>
-                                {myStack.cover_image
-                                    ? <img src={myStack.cover_image} alt="" />
-                                    : <i className="bi bi-image" aria-hidden="true"></i>}
-                                <span className="sr-only">Upload cover photo</span>
+                        <div className="ed-hero-main">
+                            <div className="ed-deck" aria-hidden="true">
+                                <span className="ed-deck-back ed-deck-back-2"></span>
+                                <span className="ed-deck-back ed-deck-back-1"></span>
+                                <span
+                                    className="ed-deck-front"
+                                    style={myStack.cover_image ? {backgroundImage: `url(${myStack.cover_image})`} : undefined}
+                                ></span>
+                                <svg className="ed-spark ed-spark-a" viewBox="0 0 24 24"><path d={SPARKLE} /></svg>
+                                <svg className="ed-spark ed-spark-b" viewBox="0 0 24 24"><path d={SPARKLE} /></svg>
+                            </div>
+                            <div className="ed-hero-text">
+                                <label className="sr-only" htmlFor="editor-title">Stack name</label>
                                 <input
-                                    type="file"
-                                    accept="image/*"
-                                    className="sr-only"
-                                    onChange={(e) => {
-                                        const file = e.target.files?.[0]
-                                        if (file) addCoverPhoto(file)
-                                        e.target.value = ""
-                                    }}
+                                    ref={titleRef}
+                                    id="editor-title"
+                                    className="ed-title"
+                                    value={myStack.stack_title}
+                                    type="text"
+                                    placeholder="Name your stack"
+                                    maxLength={LIMITS.title}
+                                    onChange={(e) => setMyStack( prev => ({...prev, stack_title : e.target.value }))}
                                 />
-                            </label>
+                                <label className="sr-only" htmlFor="editor-description">Description</label>
+                                <input
+                                    id="editor-description"
+                                    className="ed-desc"
+                                    value={myStack.stack_description}
+                                    onChange={(e) => setMyStack( prev => ({...prev, stack_description : e.target.value }))}
+                                    type="text"
+                                    placeholder="Add a short description"
+                                    maxLength={LIMITS.description}
+                                />
+                            </div>
+                            {hasCards
+                                ? <Link className="ed-study" to={`/main/quiz/${myStack.stack_id}`}>
+                                    Study
+                                    <span className="ed-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                                  </Link>
+                                : <span className="ed-study" aria-disabled="true" title="Add a card first">
+                                    Study
+                                    <span className="ed-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                                  </span>}
+                        </div>
+
+                        {/* Stack settings, each tucked into a small popover */}
+                        <div className="ed-settings">
+                            <Menu
+                                open={colorOpen}
+                                onOpenChange={setColorOpen}
+                                label="Cover colour"
+                                buttonClass="ed-setting"
+                                trigger={<>
+                                    <span className="ed-setting-dot" style={myStack.cover_image
+                                        ? {backgroundImage: `url(${myStack.cover_image})`}
+                                        : {background: deckColor}}></span>
+                                    {colorName}
+                                    <i className="bi bi-chevron-down" aria-hidden="true"></i>
+                                </>}
+                            >
+                                <div className="ed-swatches" role="group" aria-label="Colours">
+                                    {COLORS.map(color => {
+                                        const selected = !myStack.cover_image && deckColor.toLowerCase() === color.bg.toLowerCase()
+                                        return (
+                                            <button
+                                                type="button"
+                                                key={color.bg}
+                                                className="ed-swatch"
+                                                style={{background: color.bg}}
+                                                aria-label={color.name}
+                                                aria-pressed={selected}
+                                                title={color.name}
+                                                onClick={() => { editColor(color.bg, color.border); setColorOpen(false) }}
+                                            >
+                                                {selected && <i className="bi bi-check-lg" aria-hidden="true"></i>}
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+                                <label className="ed-menu-file" role="menuitem">
+                                    <i className="bi bi-image" aria-hidden="true"></i>
+                                    {myStack.cover_image ? 'Change cover photo' : 'Use a photo'}
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="sr-only"
+                                        onChange={(e) => {
+                                            const file = e.target.files?.[0]
+                                            if (file) addCoverPhoto(file)
+                                            e.target.value = ""
+                                            setColorOpen(false)
+                                        }}
+                                    />
+                                </label>
+                                {myStack.cover_image &&
+                                    <button type="button" role="menuitem" onClick={() => { editColor(deckColor, myStack.border_color); setColorOpen(false) }}>
+                                        <i className="bi bi-x-circle" aria-hidden="true"></i> Remove photo
+                                    </button>}
+                            </Menu>
+
+                            <Menu
+                                open={folderOpen}
+                                onOpenChange={setFolderOpen}
+                                label="Folder"
+                                buttonClass="ed-setting"
+                                trigger={<>
+                                    <i className={`bi ${folderId ? 'bi-folder2' : 'bi-folder2-open'}`} aria-hidden="true"></i>
+                                    {folderName ?? 'No folder'}
+                                    <i className="bi bi-chevron-down" aria-hidden="true"></i>
+                                </>}
+                            >
+                                <button type="button" role="menuitemradio" aria-checked={folderId === null}
+                                    onClick={() => { setFolderOpen(false); if (folderId !== null) chooseFolder(null) }}>
+                                    <i className="bi bi-inbox" aria-hidden="true"></i> No folder
+                                    {folderId === null && <i className="bi bi-check-lg ed-menu-check" aria-hidden="true"></i>}
+                                </button>
+                                {folders.map(folder => (
+                                    <button key={folder.folder_id} type="button" role="menuitemradio" aria-checked={folderId === folder.folder_id}
+                                        onClick={() => { setFolderOpen(false); if (folderId !== folder.folder_id) chooseFolder(folder.folder_id) }}>
+                                        <i className="bi bi-folder2" aria-hidden="true"></i> {folder.folder_name}
+                                        {folderId === folder.folder_id && <i className="bi bi-check-lg ed-menu-check" aria-hidden="true"></i>}
+                                    </button>
+                                ))}
+                                {folders.length === 0 &&
+                                    <p className="ed-menu-note">Make folders from My stacks.</p>}
+                            </Menu>
+
+                            <div className="ed-tags">
+                                {tagsElements}
+                                {tags.length < LIMITS.tags &&
+                                    <label className="ed-tag-add">
+                                        <i className="bi bi-tag" aria-hidden="true"></i>
+                                        <span className="sr-only">Add a tag (press Enter)</span>
+                                        <input
+                                            ref={tagInputRef}
+                                            maxLength={LIMITS.tagLength}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ',') {
+                                                    e.preventDefault()
+                                                    enterTag((e.target as HTMLInputElement).value)
+                                                }
+                                            }}
+                                            placeholder="Add a tag"
+                                        />
+                                    </label>}
+                            </div>
                         </div>
                     </div>
-                </section>
+                    <div className="ed-wave" aria-hidden="true"></div>
+                </header>
 
-                <div className="editor-cards">
-                <nav className="editor-rail" aria-label="Jump to a card">
-                    <ol>
-                        {questions.map((question, index) => (
-                            <li key={question.card_id ?? index}>
+                <main className="ed-body">
+                    {cardsLoaded && !hasCards &&
+                        <section className="ed-empty" aria-labelledby="ed-empty-title">
+                            <h2 id="ed-empty-title">How do you want to add cards?</h2>
+                            <p>You can mix and match later.</p>
+                            <div className="ed-empty-options">
+                                <button type="button" className="ed-option ed-option-main" onClick={() => setDialog('generate')}>
+                                    <span className="ed-option-icon" aria-hidden="true"><i className="bi bi-stars"></i></span>
+                                    <b>Generate with AI</b>
+                                    <span>Give a topic, get a full stack</span>
+                                </button>
+                                <button type="button" className="ed-option" onClick={() => setDialog('paste')}>
+                                    <span className="ed-option-icon" aria-hidden="true"><i className="bi bi-clipboard"></i></span>
+                                    <b>Paste a list</b>
+                                    <span>One “question - answer” per line</span>
+                                </button>
+                                <button type="button" className="ed-option" onClick={addCard}>
+                                    <span className="ed-option-icon" aria-hidden="true"><i className="bi bi-pencil"></i></span>
+                                    <b>Start typing</b>
+                                    <span>Write cards one by one</span>
+                                </button>
+                            </div>
+                        </section>}
+
+                    {hasCards && <>
+                        <div className="ed-bar">
+                            <h2 id="editor-cards-heading">
+                                Cards <span className="ed-count">{questions.length}</span>
+                            </h2>
+                            {issues.length > 0 &&
                                 <button
                                     type="button"
-                                    aria-label={`Card ${index + 1}`}
-                                    aria-current={activeCard === index ? 'location' : undefined}
-                                    onClick={() => scrollToCard(index)}
-                                >
-                                    {index + 1}
-                                </button>
-                            </li>
-                        ))}
-                    </ol>
-                </nav>
-                <div className="editor-deck-bar">
-                    <h2 id="editor-cards-heading">
-                        Cards <span className="library-shelf-count">{questions.length}</span>
-                    </h2>
-                    <div className="editor-layout" role="group" aria-label="Card layout">
-                        <button
-                            type="button"
-                            aria-pressed={cardLayout === 'grid'}
-                            onClick={() => chooseLayout('grid')}
-                        >
-                            <i className="bi bi-grid-3x2-gap" aria-hidden="true"></i>
-                            Grid
-                        </button>
-                        <button
-                            type="button"
-                            aria-pressed={cardLayout === 'list'}
-                            onClick={() => chooseLayout('list')}
-                        >
-                            <i className="bi bi-view-stacked" aria-hidden="true"></i>
-                            List
-                        </button>
-                    </div>
-                </div>
-                <section
-                    className={`editor-deck${cardLayout === 'list' ? ' editor-deck-list' : ''}`}
-                    aria-labelledby="editor-cards-heading"
-                >
-                    <AnimatePresence>
-                        {questionCards}
-                    </AnimatePresence>
-                    <button type="button" className="editor-card-create" onClick={addCard}>
-                        <span className="library-cover-plus" aria-hidden="true">
-                            <i className="bi bi-plus-lg"></i>
-                        </span>
-                        Add a card
-                    </button>
-                </section>
-                </div>
+                                    className="ed-issues"
+                                    title="Jump to the next card that needs work"
+                                    onClick={() => {
+                                        const next = issues.find(entry => entry.index > (selectedCard ?? -1)) ?? issues[0]
+                                        scrollToCard(next.index)
+                                    }}>
+                                    <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                                    {issues.length} {issues.length === 1 ? 'card needs' : 'cards need'} work
+                                </button>}
+                            <label className="ed-jump">
+                                <span className="sr-only">Jump to a card</span>
+                                <select
+                                    value=""
+                                    onChange={(e) => { if (e.target.value !== '') scrollToCard(Number(e.target.value)) }}>
+                                    <option value="">Jump to…</option>
+                                    {questions.map((question, index) => (
+                                        <option key={question.card_id} value={index}>
+                                            {index + 1}. {(question.question || 'Untitled card').slice(0, 40)}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
+
+                        <div className="ed-cards">
+                            <nav className="ed-rail" aria-label="Jump to a card">
+                                <ol>
+                                    {questions.map((question, index) => (
+                                        <li key={question.card_id ?? index}>
+                                            <button
+                                                type="button"
+                                                aria-label={`Card ${index + 1}`}
+                                                aria-current={activeCard === index ? 'location' : undefined}
+                                                data-issue={cardIssue(question) ? true : undefined}
+                                                onClick={() => scrollToCard(index)}
+                                            >
+                                                {index + 1}
+                                            </button>
+                                        </li>
+                                    ))}
+                                </ol>
+                            </nav>
+                            <ol className="ed-deck-list" aria-labelledby="editor-cards-heading">
+                                <AnimatePresence initial={false}>
+                                    {questionCards}
+                                </AnimatePresence>
+                            </ol>
+                        </div>
+
+                        {/* Always within reach: add one, or add many */}
+                        <div className="ed-addbar">
+                            <button type="button" className="ed-add" onClick={addCard}>
+                                <i className="bi bi-plus-lg" aria-hidden="true"></i>
+                                Add card
+                                <kbd aria-hidden="true">Ctrl ↵</kbd>
+                            </button>
+                            <button type="button" className="ed-add-alt" onClick={() => setDialog('paste')}>
+                                <i className="bi bi-clipboard" aria-hidden="true"></i>
+                                <span>Paste a list</span>
+                            </button>
+                            <button type="button" className="ed-add-alt" onClick={() => setDialog('generate')}>
+                                <i className="bi bi-stars" aria-hidden="true"></i>
+                                <span>Generate</span>
+                            </button>
+                        </div>
+                    </>}
+                </main>
             </div>
+
+            {dialog === 'paste' &&
+                <PasteDialog onClose={() => setDialog(null)} onAdd={addCards} />}
+            {dialog === 'generate' &&
+                <GenerateDialog
+                    initialTopic={myStack.stack_title}
+                    onClose={() => setDialog(null)}
+                    onGenerate={generateCards}
+                />}
+
             <div className="editor-toast-region" aria-live={toast?.tone === 'error' ? 'assertive' : 'polite'}>
                 {toast &&
                     <div className={`editor-toast${toast.tone === 'error' ? ' editor-toast-error' : ''}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
@@ -862,5 +1112,213 @@ export default function CreateStack(){
                     </div>}
             </div>
         </div>
+    )
+}
+
+// A button that opens a small popover menu. Closes on Escape or a click outside.
+function Menu({open, onOpenChange, label, buttonClass, trigger, children}: {
+    open: boolean
+    onOpenChange: (open: boolean) => void
+    label: string
+    buttonClass: string
+    trigger?: ReactNode
+    children: ReactNode
+}) {
+    const buttonRef = useRef<HTMLButtonElement>(null)
+    const menuRef = useRef<HTMLDivElement>(null)
+    useEffect(() => {
+        if (!open) return
+        menuRef.current?.querySelector<HTMLElement>('button:not(:disabled), input, [role="menuitem"]')?.focus()
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault()
+                onOpenChange(false)
+                buttonRef.current?.focus()
+            }
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+    }, [open])
+    return (
+        <div className="ed-menu-wrap">
+            <button
+                ref={buttonRef}
+                type="button"
+                className={buttonClass}
+                aria-label={trigger ? `${label}: change` : label}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={() => onOpenChange(!open)}
+            >
+                {trigger ?? <i className="bi bi-three-dots" aria-hidden="true"></i>}
+            </button>
+            {open && <>
+                <div className="ed-menu-mask" onClick={() => onOpenChange(false)}></div>
+                <div ref={menuRef} className="ed-menu" role="menu" aria-label={label}>
+                    {children}
+                </div>
+            </>}
+        </div>
+    )
+}
+
+// A modal for the bigger "add many cards" jobs.
+function EditorDialog({title, onClose, children, footer, busy}: {
+    title: string
+    onClose: () => void
+    children: ReactNode
+    footer: ReactNode
+    busy?: boolean
+}) {
+    const ref = useRef<HTMLDialogElement>(null)
+    const titleId = useId()
+    useEffect(() => {
+        const dialog = ref.current
+        if (dialog && !dialog.open) dialog.showModal()
+        // Opening moves focus to the first button (Close); start in the text field instead.
+        dialog?.querySelector<HTMLElement>('textarea, input:not([type="file"])')?.focus()
+    }, [])
+    return (
+        <dialog
+            ref={ref}
+            className="ed-dialog"
+            aria-labelledby={titleId}
+            aria-busy={busy || undefined}
+            onCancel={(e) => { e.preventDefault(); if (!busy) onClose() }}
+            onClick={(e) => { if (e.target === ref.current && !busy) onClose() }}
+        >
+            <div className="ed-dialog-head">
+                <h2 id={titleId}>{title}</h2>
+                <button type="button" className="ed-dialog-close" aria-label="Close" onClick={onClose} disabled={busy}>
+                    <i className="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </div>
+            {children}
+            <div className="ed-dialog-foot">{footer}</div>
+        </dialog>
+    )
+}
+
+function PasteDialog({onClose, onAdd}: {
+    onClose: () => void
+    onAdd: (cards: {question: string, answer: string}[]) => Promise<void>
+}) {
+    const [text, setText] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    const {cards, missingAnswer} = parseCardList(text)
+    const tooMany = cards.length > LIMITS.bulkCards
+
+    async function submit() {
+        if (cards.length === 0 || tooMany) return
+        setBusy(true)
+        setError(null)
+        try {
+            await onAdd(cards)
+            onClose()
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Couldn't add those cards.")
+            setBusy(false)
+        }
+    }
+
+    return (
+        <EditorDialog
+            title="Paste a list"
+            onClose={onClose}
+            busy={busy}
+            footer={<>
+                <p className="ed-dialog-count" aria-live="polite">
+                    {tooMany ? `Up to ${LIMITS.bulkCards} cards at a time.`
+                        : cards.length === 0 ? 'Nothing to add yet.'
+                        : <>{cards.length} {cards.length === 1 ? 'card' : 'cards'}{missingAnswer > 0 && <> · {missingAnswer} without an answer</>}</>}
+                </p>
+                <button type="button" className="ed-dialog-primary" onClick={submit} disabled={busy || cards.length === 0 || tooMany}>
+                    {busy ? 'Adding…' : `Add ${cards.length || ''} ${cards.length === 1 ? 'card' : 'cards'}`.replace('  ', ' ')}
+                </button>
+            </>}
+        >
+            <p className="ed-dialog-hint">
+                One card per line: the question, then a dash, colon or tab, then the answer.
+            </p>
+            <label className="sr-only" htmlFor="ed-paste">Cards to add</label>
+            <textarea
+                id="ed-paste"
+                className="ed-paste"
+                autoFocus
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={"Mitochondria - Powerhouse of the cell\nOsmosis: Water moving across a membrane\nRibosome\tMakes proteins"}
+            />
+            {cards.length > 0 &&
+                <ul className="ed-paste-preview" aria-label="Preview">
+                    {cards.slice(0, 3).map((card, index) => (
+                        <li key={index}>
+                            <b>{card.question}</b>
+                            <span>{card.answer || <em>No answer</em>}</span>
+                        </li>
+                    ))}
+                    {cards.length > 3 && <li className="ed-paste-more">and {cards.length - 3} more</li>}
+                </ul>}
+            {error && <p className="ed-dialog-error" role="alert">{error}</p>}
+        </EditorDialog>
+    )
+}
+
+function GenerateDialog({initialTopic, onClose, onGenerate}: {
+    initialTopic: string
+    onClose: () => void
+    onGenerate: (topic: string) => Promise<void>
+}) {
+    const [topic, setTopic] = useState(initialTopic)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+
+    async function submit(event?: React.FormEvent) {
+        event?.preventDefault()
+        if (!topic.trim()) {
+            setError('Type a topic first, like “photosynthesis”.')
+            return
+        }
+        setBusy(true)
+        setError(null)
+        try {
+            await onGenerate(topic.trim())
+            onClose()
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Couldn't generate cards. Please try again.")
+            setBusy(false)
+        }
+    }
+
+    return (
+        <EditorDialog
+            title="Generate cards with AI"
+            onClose={onClose}
+            busy={busy}
+            footer={<>
+                <p className="ed-dialog-count">New cards go after your current ones.</p>
+                <button type="submit" form="ed-generate-form" className="ed-dialog-primary" disabled={busy}>
+                    {busy ? <><span className="ed-spinner" aria-hidden="true"></span> Writing cards…</> : <><i className="bi bi-stars" aria-hidden="true"></i> Generate</>}
+                </button>
+            </>}
+        >
+            <form id="ed-generate-form" onSubmit={submit}>
+                <label className="ed-dialog-label" htmlFor="ed-topic">Topic</label>
+                <input
+                    id="ed-topic"
+                    className="ed-topic"
+                    autoFocus
+                    value={topic}
+                    maxLength={LIMITS.description}
+                    onChange={(e) => { setTopic(e.target.value); setError(null) }}
+                    placeholder="e.g. The causes of World War 1"
+                    aria-invalid={error ? true : undefined}
+                    disabled={busy}
+                />
+            </form>
+            <p className="ed-dialog-hint">Be specific for better cards: “Spanish food words” beats “Spanish”.</p>
+            {error && <p className="ed-dialog-error" role="alert">{error}</p>}
+        </EditorDialog>
     )
 }

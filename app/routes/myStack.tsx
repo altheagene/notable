@@ -116,8 +116,8 @@ export default function MyFlashcards(){
     const {searchQuery = ""} = useOutletContext<{searchQuery?: string}>() ?? {}
     const [searchParams, setSearchParams] = useSearchParams()
     const defaultColors = {
-        bg_color: '#C2E2FA',
-        border_color: '#31A1F5'
+        bg_color: '#C5E4F8',
+        border_color: '#5BA8DC'
     }
     const [folders, setFolders] = useState<Folder[]>()
     const [stacks, setStacks] = useState<Stack[]>()

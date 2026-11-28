@@ -120,6 +120,7 @@ MAX_TAGS = 10           # card_stack.tags holds them as a JSON list (VARCHAR(400
 MAX_TAG_LENGTH = 24
 MAX_FOLDER_NAME = 40    # folders.folder_name VARCHAR(100); kept short to fit the folder
 MAX_CARD_TEXT = 5000    # card_stack_questions.question / answer (TEXT)
+MAX_BULK_CARDS = 200    # cards added in one go (AI or a pasted list)
 
 
 def check_length(label, value, limit):
@@ -1115,7 +1116,7 @@ def get_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
     stack_id = required(data, 'stack_id')
     result = fetch_all(
         '''
-        SELECT stack_title, stack_description, bg_color, border_color, cover_image, tags FROM card_stack
+        SELECT stack_title, stack_description, bg_color, border_color, cover_image, tags, folder_id FROM card_stack
         WHERE stack_id = %s AND user_id = %s
         ''',
         (stack_id, user_id)
@@ -1163,23 +1164,43 @@ CARD_ORDER = 'ORDER BY COALESCE(card_order, card_id), card_id'
 
 @app.post('/add_multiple_cards')
 def add_multiple_cards(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Adds cards after the stack's existing ones (AI-generated or pasted as a list).
+    Returns the new cards, in order, with their ids."""
     stack_id, cards = required(data, 'stack_id', 'cards')
-    require_stack(stack_id, user_id)
-
-    rows = []
-    for index, card in enumerate(cards):
-        if not isinstance(card, dict) or 'question' not in card or 'answer' not in card:
+    if not isinstance(cards, list):
+        bad_request('Send the cards as a list')
+    if len(cards) > MAX_BULK_CARDS:
+        bad_request(f'Add up to {MAX_BULK_CARDS} cards at a time')
+    for card in cards:
+        if not isinstance(card, dict) or not isinstance(card.get('question'), str) or not isinstance(card.get('answer'), str):
             raise HTTPException(status_code=400, detail='Each card needs a question and an answer')
         check_length('Question', card['question'], MAX_CARD_TEXT)
         check_length('Answer', card['answer'], MAX_CARD_TEXT)
-        rows.append((stack_id, card['question'], card['answer'], index))
 
-    if rows:
-        execute_many(
-            'INSERT INTO card_stack_questions (stack_id, question, answer, card_order) VALUES (%s, %s, %s, %s)',
-            rows
+    created = []
+    with transaction() as cur:
+        # Lock the stack row so cards added at the same time can't share positions.
+        cur.execute(
+            'SELECT stack_id FROM card_stack WHERE stack_id = %s AND user_id = %s FOR UPDATE',
+            (stack_id, user_id)
         )
-    return {'success': True}
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail='Stack not found')
+        cur.execute(
+            '''
+            SELECT COALESCE(MAX(COALESCE(card_order, card_id)), -1) + 1 AS next_order
+            FROM card_stack_questions WHERE stack_id = %s
+            ''',
+            (stack_id,)
+        )
+        next_order = cur.fetchone()['next_order']
+        for offset, card in enumerate(cards):
+            cur.execute(
+                'INSERT INTO card_stack_questions (stack_id, question, answer, card_order) VALUES (%s, %s, %s, %s)',
+                (stack_id, card['question'], card['answer'], next_order + offset)
+            )
+            created.append({'card_id': cur.lastrowid, 'question': card['question'], 'answer': card['answer'], 'image': None})
+    return {'success': True, 'cards': created}
 
 
 @app.post('/addcard')

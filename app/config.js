@@ -10,5 +10,6 @@ export const LIMITS = {
     cardText: 5000,
     folderName: 40,
     tags: 10,
-    tagLength: 24
+    tagLength: 24,
+    bulkCards: 200
 }
