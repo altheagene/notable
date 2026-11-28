@@ -1,7 +1,7 @@
 import type { Route } from "./+types/home";
 import notable_logo from '../images/notable_logo.png'
-import { Link, NavLink, Outlet, Form, redirect, useLocation, useNavigate } from "react-router";
-import { useState } from "react";
+import { Link, NavLink, Outlet, Form, redirect, useLoaderData, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef, useState } from "react";
 import {API_URL} from '../config.js'
 import { Toast } from '../components/feedback'
 
@@ -27,12 +27,31 @@ export async function loader({request} : Route.LoaderArgs){
         return redirect('/main/mystack')
     }
 
-//    const user_id = await fetch(`${API_URL}/isloggedin`)
-//                     .then(res => res.json())
-    
-//     if(!user_id){
-//         redirect('/main')
-//     }
+    // Who's logged in, for the avatar in the nav. A failed lookup shouldn't take
+    // the whole app down, so fall back to a plain avatar.
+    const {backendFetch} = await import('../sessions.server')
+    try {
+        return {me: await backendFetch(request, '/me') as Me}
+    } catch (error) {
+        if (error instanceof Response && error.status >= 300 && error.status < 400) throw error
+        return {me: null}
+    }
+}
+
+export type Me = {first_name: string, last_name: string, username: string, avatar_color: string}
+
+export function initials(first: string, last: string, username = '') {
+    const letters = `${first.trim()[0] ?? ''}${last.trim()[0] ?? ''}`
+    return (letters || username.slice(0, 2) || '?').toUpperCase()
+}
+
+// The nav's /me lookup only needs to run again when the profile may have changed.
+export function shouldRevalidate({formAction, defaultShouldRevalidate, currentUrl, nextUrl}: {
+    formAction?: string, defaultShouldRevalidate: boolean, currentUrl: URL, nextUrl: URL
+}) {
+    if (formAction) return defaultShouldRevalidate
+    if (currentUrl.pathname === nextUrl.pathname && currentUrl.search === nextUrl.search) return defaultShouldRevalidate
+    return nextUrl.pathname.startsWith('/main/profile') || currentUrl.pathname.startsWith('/main/profile')
 }
 
 export async function action({request} : Route.ActionFunctionArgs){
@@ -41,6 +60,7 @@ export async function action({request} : Route.ActionFunctionArgs){
 }
 
 export default function MainApp(){
+    const {me} = (useLoaderData() as {me: Me | null} | undefined) ?? {me: null}
 
     const [showNav, setShowNav] = useState(false)
     const [searchQuery, setSearchQuery] = useState("")
@@ -91,8 +111,17 @@ export default function MainApp(){
                     <button type="button" className="library-drawer-close" onClick={() => setShowNav(false)} aria-label="Close menu">
                         <i className="bi bi-x-lg"></i>
                     </button>
+                    {me &&
+                    <div className="library-drawer-me">
+                        <Avatar me={me} />
+                        <span>
+                            <strong>{me.first_name || me.username}</strong>
+                            <small>@{me.username}</small>
+                        </span>
+                    </div>}
                     <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
                     <button type="button" onClick={createStack} disabled={creating}>New stack</button>
+                    <NavLink to="profile" onClick={() => setShowNav(false)}>Profile &amp; settings</NavLink>
                     <Form method="POST">
                         <button type="submit">Log out</button>
                     </Form>
@@ -131,9 +160,7 @@ export default function MainApp(){
                             <i className="bi bi-plus-lg" aria-hidden="true"></i>
                             New stack
                         </button>}
-                    <Form name="logout" method="POST">
-                        <button type="submit" className="library-nav-link library-nav-link-ghost">Log out</button>
-                    </Form>
+                    <ProfileMenu me={me} />
                 </div>
             </nav>}
             <div className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
@@ -146,6 +173,89 @@ export default function MainApp(){
                     onAction={createStack}
                     onClose={() => setCreateError(null)}
                 />}
+        </div>
+    )
+}
+export function Avatar({me, size = 'sm'}: {me: Me | null, size?: 'sm' | 'lg' | 'xl'}) {
+    return (
+        <span
+            className={`nav-avatar nav-avatar-${size}`}
+            style={{background: me?.avatar_color || '#FFE9A8'}}
+            aria-hidden="true"
+        >
+            {me ? initials(me.first_name, me.last_name, me.username) : <i className="bi bi-person-fill"></i>}
+        </span>
+    )
+}
+
+/** The avatar button in the nav and its small menu: who you are, profile, log out. */
+function ProfileMenu({me}: {me: Me | null}) {
+    const [open, setOpen] = useState(false)
+    const buttonRef = useRef<HTMLButtonElement>(null)
+    const menuRef = useRef<HTMLDivElement>(null)
+    const pathname = useLocation().pathname
+    const onProfile = pathname.startsWith('/main/profile')
+
+    useEffect(() => { setOpen(false) }, [pathname])
+    useEffect(() => {
+        if (!open) return
+        menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setOpen(false)
+                buttonRef.current?.focus()
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+                if (!items.length) return
+                event.preventDefault()
+                const at = items.indexOf(document.activeElement as HTMLElement)
+                const next = event.key === 'ArrowDown' ? (at + 1) % items.length : (at - 1 + items.length) % items.length
+                items[next].focus()
+            }
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+    }, [open])
+
+    return (
+        <div className="nav-profile">
+            <button
+                ref={buttonRef}
+                type="button"
+                className={`nav-profile-button${onProfile ? ' nav-profile-button-active' : ''}`}
+                aria-label="Your profile and settings"
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={() => setOpen(prev => !prev)}
+            >
+                <Avatar me={me} />
+                <i className="bi bi-chevron-down nav-profile-caret" aria-hidden="true"></i>
+            </button>
+            {open && <>
+                <div className="nav-profile-mask" onClick={() => setOpen(false)}></div>
+                <div ref={menuRef} className="nav-profile-menu" role="menu" aria-label="Account">
+                    {me &&
+                    <div className="nav-profile-who">
+                        <Avatar me={me} size="lg" />
+                        <span>
+                            <strong>{[me.first_name, me.last_name].filter(Boolean).join(' ') || me.username}</strong>
+                            <small>@{me.username}</small>
+                        </span>
+                    </div>}
+                    <Link to="profile" role="menuitem" className="nav-profile-item">
+                        <i className="bi bi-person" aria-hidden="true"></i>Profile &amp; settings
+                    </Link>
+                    <Link to="mystack" role="menuitem" className="nav-profile-item">
+                        <i className="bi bi-collection" aria-hidden="true"></i>My stacks
+                    </Link>
+                    <Form name="logout" method="POST" action="/main" className="nav-profile-logout">
+                        <button type="submit" role="menuitem" className="nav-profile-item">
+                            <i className="bi bi-box-arrow-right" aria-hidden="true"></i>Log out
+                        </button>
+                    </Form>
+                </div>
+            </>}
         </div>
     )
 }

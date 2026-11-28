@@ -10,6 +10,7 @@ export default [
         route('mystack', 'routes/myStack.tsx'),
         route('mystack/:stackid', 'routes/createStack.tsx'),
         route('quiz/:stackid', 'routes/quiz.tsx'),
-        route('quiz/results', 'routes/results.tsx')
+        route('quiz/results', 'routes/results.tsx'),
+        route('profile', 'routes/profile.tsx')
     ]),
 ] satisfies RouteConfig;

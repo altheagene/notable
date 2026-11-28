@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.request
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from email.mime.text import MIMEText
 
 import redis
@@ -959,11 +959,286 @@ def get_stacks(user_id: int = Depends(current_user)):
 
 @app.post('/me')
 def me(user_id: int = Depends(current_user)):
-    """What the app shows about the person who's logged in."""
-    user = fetch_one('SELECT first_name, username FROM users WHERE user_id = %s', (user_id,))
+    """What the app shows about the person who's logged in (nav avatar, greetings)."""
+    user = fetch_one('SELECT first_name, last_name, username, avatar_color FROM users WHERE user_id = %s', (user_id,))
     if not user:
         raise HTTPException(status_code=401, detail='Not logged in')
-    return {'first_name': user['first_name'] or '', 'username': user['username']}
+    return {
+        'first_name': user['first_name'] or '',
+        'last_name': user['last_name'] or '',
+        'username': user['username'],
+        'avatar_color': user['avatar_color'] or DEFAULT_AVATAR_COLOR,
+    }
+
+
+# ------------------------------ PROFILE & SETTINGS ------------------------------
+AVATAR_COLORS = {'#C8F0E4', '#C5E4F8', '#FFD4C8', '#FFE9A8', '#E4DCF7'}
+DEFAULT_AVATAR_COLOR = '#FFE9A8'
+EMAIL_CHANGE_TTL_SECONDS = 600
+ACTIVITY_DAYS = 84  # twelve weeks for the activity grid
+
+
+def require_password(user_id, password):
+    """Re-check the password before sensitive changes. Wrong guesses are limited."""
+    if rate_limited(f'password_check:{user_id}', 10, 15 * 60):
+        raise HTTPException(status_code=429, detail='Too many attempts. Try again in a few minutes.')
+    row = fetch_one('SELECT user_password FROM users WHERE user_id = %s', (user_id,))
+    if not row or not verify_password(str(password or ''), row['user_password'] or ''):
+        raise HTTPException(status_code=403, detail="That password isn't right.")
+    clear(f'password_check:{user_id}')
+
+
+def utc_today():
+    # Study sessions are stored in UTC, so days are counted in UTC too.
+    return datetime.now(timezone.utc).date()
+
+
+def study_streak(days):
+    """Consecutive days with a finished study session, ending today or yesterday (UTC)."""
+    if not days:
+        return 0
+    studied = set(days)
+    today = utc_today()
+    day = today if today in studied else today - timedelta(days=1)
+    streak = 0
+    while day in studied:
+        streak += 1
+        day -= timedelta(days=1)
+    return streak
+
+
+@app.post('/profile')
+def profile(user_id: int = Depends(current_user), authorization: str = Header(default='')):
+    user = fetch_one(
+        'SELECT first_name, last_name, username, email, birthday, avatar_color FROM users WHERE user_id = %s',
+        (user_id,)
+    )
+    if not user:
+        raise HTTPException(status_code=401, detail='Not logged in')
+    counts = fetch_one(
+        '''
+        SELECT
+            (SELECT COUNT(*) FROM card_stack WHERE user_id = %s) AS stacks,
+            (SELECT COUNT(*) FROM card_stack_questions q JOIN card_stack c ON c.stack_id = q.stack_id
+             WHERE c.user_id = %s) AS cards,
+            (SELECT COUNT(*) FROM folders WHERE user_id = %s) AS folders,
+            (SELECT COUNT(*) FROM study_sessions WHERE user_id = %s) AS sessions,
+            (SELECT COALESCE(SUM(total), 0) FROM study_sessions WHERE user_id = %s) AS cards_studied,
+            (SELECT COALESCE(SUM(correct), 0) FROM study_sessions WHERE user_id = %s) AS cards_right,
+            (SELECT COUNT(*) FROM user_sessions WHERE user_id = %s AND expires_at > UTC_TIMESTAMP()) AS devices
+        ''',
+        (user_id,) * 7
+    )
+    daily = fetch_all(
+        '''
+        SELECT DATE(finished_at) AS day, COUNT(*) AS sessions, SUM(total) AS cards
+        FROM study_sessions
+        WHERE user_id = %s AND finished_at >= UTC_DATE() - INTERVAL %s DAY
+        GROUP BY DATE(finished_at)
+        ''',
+        (user_id, ACTIVITY_DAYS - 1)
+    )
+    all_days = [row['day'] for row in fetch_all(
+        'SELECT DISTINCT DATE(finished_at) AS day FROM study_sessions WHERE user_id = %s', (user_id,)
+    )]
+    studied = int(counts['cards_studied'] or 0)
+    return {
+        'first_name': user['first_name'] or '',
+        'last_name': user['last_name'] or '',
+        'username': user['username'],
+        'email': user['email'],
+        'birthday': user['birthday'].isoformat() if user['birthday'] else '',
+        'avatar_color': user['avatar_color'] or DEFAULT_AVATAR_COLOR,
+        'stats': {
+            'stacks': int(counts['stacks']),
+            'cards': int(counts['cards']),
+            'folders': int(counts['folders']),
+            'sessions': int(counts['sessions']),
+            'cards_studied': studied,
+            'accuracy': round(int(counts['cards_right'] or 0) / studied * 100) if studied else None,
+            'streak': study_streak(all_days),
+        },
+        'activity': [
+            {'day': row['day'].isoformat(), 'sessions': int(row['sessions']), 'cards': int(row['cards'] or 0)}
+            for row in daily
+        ],
+        'today': utc_today().isoformat(),
+        'devices': int(counts['devices']),
+    }
+
+
+@app.post('/updateprofile')
+def update_profile(data: dict = Body(...), user_id: int = Depends(current_user)):
+    names = {}
+    for field, label in (('first_name', 'First name'), ('last_name', 'Last name')):
+        value = ' '.join(str(data.get(field) or '').split())
+        if not 1 <= len(value) <= 100:
+            bad_request(f'{label} must be 1 to 100 characters.')
+        names[field] = value
+
+    username = str(data.get('username') or '').strip().lower()
+    if not USERNAME_RE.match(username):
+        bad_request('Usernames are 3 to 30 characters: lowercase letters, numbers, dots and underscores.')
+
+    birthday = None
+    if data.get('birthday'):
+        try:
+            birthday = date.fromisoformat(str(data.get('birthday')))
+        except ValueError:
+            bad_request('Enter your birthdate.')
+        if not date(1900, 1, 1) <= birthday <= date.today():
+            bad_request('Enter a real birthdate.')
+
+    color = str(data.get('avatar_color') or DEFAULT_AVATAR_COLOR).upper()
+    if color not in AVATAR_COLORS:
+        bad_request('Pick one of the avatar colours.')
+
+    with transaction() as cur:
+        cur.execute('SELECT user_id FROM users WHERE username = %s AND user_id <> %s FOR UPDATE', (username, user_id))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail='That username is taken. Try another.')
+        cur.execute(
+            '''
+            UPDATE users SET first_name = %s, last_name = %s, username = %s, avatar_color = %s,
+                   birthday = COALESCE(%s, birthday)
+            WHERE user_id = %s
+            ''',
+            (names['first_name'], names['last_name'], username, color, birthday, user_id)
+        )
+    return {'success': True, 'username': username, **names, 'avatar_color': color}
+
+
+@app.post('/changepassword')
+def change_password(background: BackgroundTasks, data: dict = Body(...),
+                    user_id: int = Depends(current_user), authorization: str = Header(default='')):
+    require_password(user_id, data.get('current_password'))
+    user = fetch_one('SELECT username, email FROM users WHERE user_id = %s', (user_id,))
+    new_password = str(data.get('new_password') or '')
+    problem = password_problem(new_password, user['username'] or '', user['email'] or '')
+    if problem:
+        bad_request(problem)
+    with transaction() as cur:
+        cur.execute('UPDATE users SET user_password = %s WHERE user_id = %s', (hash_password(new_password), user_id))
+        # Every other device has to log in again; this one stays logged in.
+        cur.execute('DELETE FROM user_sessions WHERE user_id = %s AND token_hash <> %s',
+                    (user_id, _token_hash(bearer_token(authorization))))
+    background.add_task(send_password_changed_email, user['email'])
+    return {'success': True}
+
+
+@app.post('/changeemail/start')
+def change_email_start(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Sends a code to the new address. The email only changes once that code comes back."""
+    require_password(user_id, data.get('password'))
+    email = normalize_email(data.get('email'))
+    if len(email) > 100 or not EMAIL_RE.match(email):
+        bad_request('Enter a valid email address.')
+    current = fetch_one('SELECT email FROM users WHERE user_id = %s', (user_id,))
+    if current and current['email'] == email:
+        bad_request("That's already your email address.")
+    if fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)):
+        raise HTTPException(status_code=409, detail='That email is already used by another account.')
+    if not kv_set(f'email_change_cooldown:{user_id}', 1, 60, only_if_new=True):
+        raise HTTPException(status_code=429, detail='Please wait a minute before asking for another code.')
+    otp = generate_otp()
+    kv_set(f'email_change:{user_id}', json.dumps({'email': email, 'code': _token_hash(otp)}), EMAIL_CHANGE_TTL_SECONDS)
+    kv_delete(f'email_change_attempts:{user_id}')
+    send_email(
+        email,
+        'Confirm your new Notable email',
+        f'Your code to confirm this email address is {otp}. It expires in {EMAIL_CHANGE_TTL_SECONDS // 60} minutes.\n\n'
+        "If you didn't ask to change your Notable email, you can ignore this email.",
+        {'kind': 'code', 'code': otp},
+    )
+    return {'success': True, 'email': email}
+
+
+@app.post('/changeemail/confirm')
+def change_email_confirm(background: BackgroundTasks, data: dict = Body(...), user_id: int = Depends(current_user)):
+    stored = kv_get(f'email_change:{user_id}')
+    if not stored:
+        bad_request('That code has expired. Ask for a new one.')
+    if rate_limited(f'email_change_attempts:{user_id}', OTP_MAX_ATTEMPTS, EMAIL_CHANGE_TTL_SECONDS):
+        kv_delete(f'email_change:{user_id}')
+        bad_request('Too many attempts. Ask for a new code.')
+    pending = json.loads(stored)
+    if not hmac.compare_digest(pending['code'], _token_hash(str(data.get('code') or ''))):
+        bad_request("That code isn't right. Check it and try again.")
+    kv_delete(f'email_change:{user_id}', f'email_change_attempts:{user_id}')
+    old = fetch_one('SELECT email FROM users WHERE user_id = %s', (user_id,))
+    with transaction() as cur:
+        cur.execute('SELECT user_id FROM users WHERE email = %s AND user_id <> %s FOR UPDATE', (pending['email'], user_id))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail='That email is already used by another account.')
+        cur.execute('UPDATE users SET email = %s WHERE user_id = %s', (pending['email'], user_id))
+    if old and old['email']:
+        background.add_task(
+            send_email, old['email'], 'Your Notable email was changed',
+            f"Your Notable account now uses {pending['email']}. If this wasn't you, reset your password straight away.",
+            {'kind': 'notice'},
+        )
+    return {'success': True, 'email': pending['email']}
+
+
+@app.post('/logout_others')
+def logout_others(user_id: int = Depends(current_user), authorization: str = Header(default='')):
+    """Ends every session except the one making this request."""
+    execute('DELETE FROM user_sessions WHERE user_id = %s AND token_hash <> %s',
+            (user_id, _token_hash(bearer_token(authorization))))
+    return {'success': True}
+
+
+@app.post('/exportdata')
+def export_data(user_id: int = Depends(current_user)):
+    """Everything the user made, as JSON they can keep."""
+    user = fetch_one('SELECT first_name, last_name, username, email FROM users WHERE user_id = %s', (user_id,))
+    folders = {row['folder_id']: row['folder_name'] for row in fetch_all(
+        'SELECT folder_id, folder_name FROM folders WHERE user_id = %s', (user_id,))}
+    stacks = []
+    for stack in fetch_all(
+        'SELECT stack_id, stack_title, stack_description, folder_id, tags FROM card_stack WHERE user_id = %s ORDER BY stack_id',
+        (user_id,)
+    ):
+        cards = fetch_all(f'SELECT question, answer FROM card_stack_questions WHERE stack_id = %s {CARD_ORDER}',
+                          (stack['stack_id'],))
+        stacks.append({
+            'title': stack['stack_title'] or '',
+            'description': stack['stack_description'] or '',
+            'folder': folders.get(stack['folder_id']),
+            'tags': parse_tags(stack['tags']),
+            'cards': [{'question': card['question'] or '', 'answer': card['answer'] or ''} for card in cards],
+        })
+    return {
+        'exported_on': date.today().isoformat(),
+        'account': user,
+        'folders': sorted(folders.values()),
+        'stacks': stacks,
+    }
+
+
+@app.post('/deleteaccount')
+def delete_account(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Deletes the account and everything in it. Needs the password and the username typed out."""
+    require_password(user_id, data.get('password'))
+    user = fetch_one('SELECT username FROM users WHERE user_id = %s', (user_id,))
+    if str(data.get('confirm') or '').strip().lower() != (user['username'] or '').lower():
+        bad_request('Type your username to confirm.')
+    with transaction() as cur:
+        cur.execute('SELECT stack_id, cover_image FROM card_stack WHERE user_id = %s FOR UPDATE', (user_id,))
+        stacks = cur.fetchall()
+        media = [stack['cover_image'] for stack in stacks]
+        stack_ids = [stack['stack_id'] for stack in stacks]
+        if stack_ids:
+            marks = ', '.join(['%s'] * len(stack_ids))
+            cur.execute(f'SELECT image FROM card_stack_questions WHERE stack_id IN ({marks}) AND image IS NOT NULL', stack_ids)
+            media += [row['image'] for row in cur.fetchall()]
+        # Cards go with their stacks (ON DELETE CASCADE); study history, sessions and
+        # reset links go with the user.
+        cur.execute('DELETE FROM card_stack WHERE user_id = %s', (user_id,))
+        cur.execute('DELETE FROM folders WHERE user_id = %s', (user_id,))
+        cur.execute('DELETE FROM users WHERE user_id = %s', (user_id,))
+    delete_media(*media)
+    return {'success': True}
 
 
 @app.post('/recordstudy')
@@ -1483,6 +1758,9 @@ def run_schema_updates():
 
     if not _column('card_stack_questions', 'card_order'):
         execute('ALTER TABLE card_stack_questions ADD COLUMN card_order INT NULL')
+
+    if not _column('users', 'avatar_color'):
+        execute('ALTER TABLE users ADD COLUMN avatar_color VARCHAR(20) NULL')
 
     if not _column('card_stack', 'tags'):
         execute('ALTER TABLE card_stack ADD COLUMN tags VARCHAR(400) NULL')
