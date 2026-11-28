@@ -1,73 +1,153 @@
 import type { Route } from "./+types/home";
-import { useState, useRef, useEffect } from "react"
-import { Link , type ActionFunctionArgs, Form, useLoaderData, useNavigate, useOutletContext} from "react-router"
-import {API_URL} from '../config.js'
+import { useState, useRef, useEffect, type FormEvent, type ReactNode, type DragEvent } from "react"
+import { Link, useLoaderData, useNavigate, useOutletContext, useSearchParams } from "react-router"
+import {API_URL, LIMITS} from '../config.js'
 import Generate from '../components/generating'
 
 
 export async function loader({request} : Route.LoaderArgs){
-    const {getUserId} = await import('../sessions.server.js')
-    const user_id = await getUserId(request)
-    // const fetchReq = await fetch(`${API_URL}/getfolders`,
-    //     {
-    //         method: 'POST',
-    //         headers: {
-    //             'Content-Type' : 'application/json'
-    //         },
-    //         body: JSON.stringify({'user_id' : user_id})
-    //     }
-    // )
-
-    // const response = await fetchReq.json()
-    // console.log(response)
-    return user_id
+    const {backendFetch} = await import('../sessions.server.js')
+    try {
+        const me = await backendFetch(request, '/me')
+        return {firstName: String(me?.first_name ?? '').trim()}
+    } catch (error) {
+        // A logged-out visitor is redirected; anything else just loses the greeting.
+        if (error instanceof Response && error.status >= 300 && error.status < 400) throw error
+        return {firstName: ''}
+    }
 }
 
-export async function action({request} : ActionFunctionArgs){
-    const {getUserId} = await import('../sessions.server.js')
-    const formData = await request.formData()
-    const title = formData.get('title');
-    const description = formData.get('description')
-    const user_id = await getUserId(request);
-    console.log(user_id)
+type Folder = {
+    folder_id: number
+    folder_name: string
+    folder_description?: string
+    stack_count?: number
+}
 
-    const tea = await fetch(`${API_URL}/createfolder`,
-        {
-            method: 'POST',
-            headers: 
-            {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({user_id : user_id, folder_name : title, folder_description : description})
-        }
+type Stack = {
+    stack_id: number
+    stack_title: string
+    folder_id: number | null
+    bg_color?: string
+    cover_image?: string | null
+    length: number
+    last_studied?: number | null
+    last_correct?: number | null
+    last_total?: number | null
+}
+
+// One dialog at a time; each kind carries what it acts on.
+type Dialog =
+    | {kind: 'newFolder'}
+    | {kind: 'renameFolder', folder: Folder}
+    | {kind: 'deleteFolder', folder: Folder}
+    | {kind: 'moveStack', stack: Stack}
+    | {kind: 'deleteStack', stack: Stack}
+
+type Sort = 'studied' | 'newest' | 'az' | 'cards'
+
+const SORTS: {id: Sort, label: string}[] = [
+    {id: 'studied', label: 'Recently studied'},
+    {id: 'newest', label: 'Newest first'},
+    {id: 'az', label: 'A to Z'},
+    {id: 'cards', label: 'Most cards'},
+]
+
+const FOLDER_COLORS = ["sky", "mint", "peach", "lemon", "lilac"]
+
+// Topics a brand-new library can generate in one click.
+const STARTERS = [
+    {topic: 'Photosynthesis', icon: 'bi-flower1', tone: 'mint'},
+    {topic: 'Spanish greetings', icon: 'bi-translate', tone: 'peach'},
+    {topic: 'World capitals', icon: 'bi-globe-americas', tone: 'sky'},
+]
+
+const SORT_KEY = 'notable.library.sort'
+const STACK_DRAG_TYPE = 'application/x-notable-stack'
+
+// POSTs to the backend through the /api proxy and throws its error message.
+async function post(path: string, body: object) {
+    const response = await fetch(`${API_URL}${path}`, {
+        method: 'POST',
+        headers: {'Content-Type' : 'application/json'},
+        body: JSON.stringify(body)
+    })
+    const result = await response.json().catch(() => null)
+    if (!response.ok) {
+        const detail = result?.detail
+        throw new Error(typeof detail === 'string' ? detail : 'Something went wrong. Please try again.')
+    }
+    return result
+}
+
+function stackName(stack: Stack) {
+    return stack.stack_title || "Untitled stack"
+}
+
+function plural(count: number, word: string) {
+    return `${count} ${count === 1 ? word : word + 's'}`
+}
+
+/** "just now", "5 minutes ago", "yesterday", "3 days ago", "12 Mar". */
+function timeAgo(unixSeconds: number) {
+    const seconds = Math.max(0, Date.now() / 1000 - unixSeconds)
+    if (seconds < 60) return 'just now'
+    const minutes = Math.floor(seconds / 60)
+    if (minutes < 60) return `${plural(minutes, 'minute')} ago`
+    const hours = Math.floor(minutes / 60)
+    if (hours < 24) return `${plural(hours, 'hour')} ago`
+    const days = Math.floor(hours / 24)
+    if (days === 1) return 'yesterday'
+    if (days < 7) return `${days} days ago`
+    return new Date(unixSeconds * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short'})
+}
+
+function Sparkle({className}: {className: string}) {
+    return (
+        <svg className={`lib-sparkle ${className}`} viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 0c.6 6.4 5 11 12 12-7 1-11.4 5.6-12 12-.6-6.4-5-11-12-12C7 11 11.4 6.4 12 0Z" />
+        </svg>
     )
-
-    const response = await tea.json()
-
-    console.log("Create folder: ",  response)
 }
+
 export default function MyFlashcards(){
     const navigate = useNavigate()
-    const user_id = useLoaderData<typeof loader>()
+    const {firstName} = useLoaderData<typeof loader>()
     const {searchQuery = ""} = useOutletContext<{searchQuery?: string}>() ?? {}
+    const [searchParams, setSearchParams] = useSearchParams()
     const defaultColors = {
-        bg_color: '#C2E2FA',
-        border_color: '#31A1F5'
+        bg_color: '#C5E4F8',
+        border_color: '#5BA8DC'
     }
-    const [showModal, setShowModal] = useState<boolean>(false);
-    const folderTitle = useRef(null);
-    const folderDesc = useRef(null);
-    const [folders, setFolders] = useState<any[]>()
-    const [stacks, setStacks] = useState<any[]>()
+    const [folders, setFolders] = useState<Folder[]>()
+    const [stacks, setStacks] = useState<Stack[]>()
+    const [loadError, setLoadError] = useState(false)
+    const [dialog, setDialog] = useState<Dialog | null>(null)
     const aiPromptRef = useRef<HTMLInputElement>(null)
     const [isGenerating, setIsGenerating] = useState<boolean>(false)
+    const [generateError, setGenerateError] = useState<string | null>(null)
     const [openMenuId, setOpenMenuId] = useState<number | null>(null)
-    console.log(stacks)
+    const [sort, setSort] = useState<Sort>('studied')
+    const [dropTarget, setDropTarget] = useState<string | null>(null)
+    const [moveNotice, setMoveNotice] = useState<string | null>(null)
+
+    // Remember the chosen order on this device.
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem(SORT_KEY) as Sort | null
+            if (saved && SORTS.some(option => option.id === saved)) setSort(saved)
+        } catch {}
+    }, [])
+    function chooseSort(next: Sort) {
+        setSort(next)
+        try { localStorage.setItem(SORT_KEY, next) } catch {}
+    }
+
     useEffect(() => {
         if (openMenuId == null) return
         function closeMenu(event: MouseEvent) {
             const target = event.target as Element | null
-            if (target && !target.closest(".library-cover-menu")) {
+            if (target && !target.closest(".lib-card-menu")) {
                 setOpenMenuId(null)
             }
         }
@@ -81,336 +161,707 @@ export default function MyFlashcards(){
             document.removeEventListener("keydown", closeOnEscape)
         }
     }, [openMenuId])
-    useEffect(() => {
-        async function getStacks (){
-            const response = await fetch(`${API_URL}/getstacks`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({user_id: user_id})
-                }
-            )
 
-            const result = await response.json()
-            setStacks(result)
-        }
+    function loadLibrary() {
+        setLoadError(false)
+        post('/getstacks', {}).then(setStacks).catch(() => { setStacks([]); setLoadError(true) })
+        post('/getfolders', {}).then(data => setFolders(data.response)).catch(() => { setFolders([]); setLoadError(true) })
+    }
+    useEffect(loadLibrary, [])
 
-        getStacks()
+    // ==============================DERIVED STATE==================================
 
-        async function fetchFolders(){
-            const fetchReq = await fetch(`${API_URL}/getfolders`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({'user_id' : user_id})
-            }
-        ).then(res => res.json()).then(data => setFolders(data.response))
-            
-        }
-        
-        fetchFolders()
-    }, [])
+    // The chosen folder lives in the URL (?folder=12, or ?folder=none for loose
+    // stacks), so Back and reload keep it.
+    const folderParam = searchParams.get('folder')
+    const showLoose = folderParam === 'none'
+    const openFolderId = showLoose ? null : Number(folderParam) || null
+    const openFolder = folders?.find(folder => folder.folder_id === openFolderId)
 
-    // ==============================FUNCTIONS==================================
-
-    async function deleteStack(stack_id:number, index:number){
-        const response = await fetch(`${API_URL}/deletestack`, 
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({user_id: user_id, stack_id:stack_id})
-            }
-        )
-
-        const filtered = stacks?.filter((stack,stack_index) => stack_index!= index )
-        setStacks(filtered)
+    function showFolder(next: number | 'none' | null) {
+        setSearchParams(next ? {folder: String(next)} : {}, {preventScrollReset: true})
     }
 
+    function folderCount(folder: Folder) {
+        return stacks
+            ? stacks.filter(stack => stack.folder_id === folder.folder_id).length
+            : Number(folder.stack_count ?? 0)
+    }
+    const looseCount = stacks?.filter(stack => !stack.folder_id).length ?? 0
+
     const query = searchQuery.trim().toLowerCase()
-    const visibleFolders = folders?.filter((folder) =>
-        !query || String(folder.folder_name ?? "").toLowerCase().includes(query)
-    )
-    const visibleStacks = stacks?.filter((stack) =>
-        !query || String(stack.stack_title ?? "").toLowerCase().includes(query)
-    )
-
-    const folderElements = visibleFolders?.map((folder, index) => {
-        return(
-            <article
-                key={folder.folder_id ?? folder.folder_name}
-                className={`library-folder library-folder-${["sky", "mint", "peach", "lemon"][index % 4]}`}
-            >
-                <div className="library-folder-tab" aria-hidden="true"></div>
-                <div className="library-folder-body">
-                    <h3>{folder.folder_name}</h3>
-                </div>
-            </article>
-        )
-    })
-
-    const stackElements = visibleStacks?.map((stack, index) => {
-        const originalIndex = stacks?.findIndex((item) => item.stack_id === stack.stack_id) ?? index
-        return(
-            <article key={stack.stack_id} className="library-cover library-cover-stack">
-                <Link
-                    className="library-cover-hit"
-                    to={`/main/quiz/${stack.stack_id}`}
-                    aria-label={`Study ${stack.stack_title || "Untitled stack"}`}
-                >
-                    <div
-                        className="library-cover-plate"
-                        style={stack.cover_image
-                            ? {backgroundImage: `url(${stack.cover_image})`}
-                            : {backgroundColor: stack.bg_color || "#c5e4f8"}}
-                    ></div>
-                    <div className="library-cover-body">
-                        <h3>{stack.stack_title || "Untitled stack"}</h3>
-                        <p>{stack.length} cards</p>
-                    </div>
-                </Link>
-                <div className="library-cover-menu">
-                    <button
-                        type="button"
-                        className="library-cover-kebab"
-                        aria-label={`More actions for ${stack.stack_title || "Untitled stack"}`}
-                        aria-expanded={openMenuId === stack.stack_id}
-                        aria-haspopup="menu"
-                        onClick={() => setOpenMenuId((current) => current === stack.stack_id ? null : stack.stack_id)}
-                    >
-                        <i className="bi bi-three-dots-vertical" aria-hidden="true"></i>
-                    </button>
-                    {openMenuId === stack.stack_id &&
-                        <div className="library-cover-menu-list" role="menu">
-                            <Link
-                                role="menuitem"
-                                to={`/main/mystack/${stack.stack_id}`}
-                                onClick={() => setOpenMenuId(null)}
-                            >
-                                Edit
-                            </Link>
-                            <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                    setOpenMenuId(null)
-                                    deleteStack(stack.stack_id, originalIndex)
-                                }}
-                            >
-                                Delete
-                            </button>
-                        </div>}
-                </div>
-            </article>
-        )
-    })
-
-    async function createFolder(){
-        
-        if(folderTitle.current){
-            const postFunc = await fetch(`${API_URL}/createfolder`,
-                {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({'folder_name' : folderTitle.current.value.trim(), 'folder_description' : folderDesc.current.value.trim()})
-                }
-            )
-
-            const response = await postFunc.json()
-            console.log(response)
+    const visibleStacks = stacks
+        ?.filter(stack =>
+            (showLoose ? !stack.folder_id : !openFolder || stack.folder_id === openFolder.folder_id) &&
+            (!query || String(stack.stack_title ?? "").toLowerCase().includes(query)))
+        .sort((a, b) => {
+            if (sort === 'az') return stackName(a).localeCompare(stackName(b))
+            if (sort === 'cards') return Number(b.length) - Number(a.length)
+            if (sort === 'studied') {
+                const diff = (b.last_studied ?? 0) - (a.last_studied ?? 0)
+                if (diff) return diff
             }
-    
+            return b.stack_id - a.stack_id
+        })
+
+    const recent = (stacks ?? [])
+        .filter(stack => stack.last_studied && Number(stack.length) > 0)
+        .sort((a, b) => (b.last_studied ?? 0) - (a.last_studied ?? 0))
+        .slice(0, 3)
+
+    // ==============================ACTIONS==================================
+
+    async function createFolder(name: string) {
+        const result = await post('/createfolder', {folder_name: name, folder_description: ''})
+        setFolders(prev => [...(prev ?? []), result.folder])
+    }
+
+    async function renameFolder(folder: Folder, name: string) {
+        await post('/renamefolder', {folder_id: folder.folder_id, folder_name: name})
+        setFolders(prev => prev?.map(item =>
+            item.folder_id === folder.folder_id ? {...item, folder_name: name} : item))
+    }
+
+    async function deleteFolder(folder: Folder) {
+        await post('/deletefolder', {folder_id: folder.folder_id})
+        setFolders(prev => prev?.filter(item => item.folder_id !== folder.folder_id))
+        setStacks(prev => prev?.map(stack =>
+            stack.folder_id === folder.folder_id ? {...stack, folder_id: null} : stack))
+        if (openFolderId === folder.folder_id) showFolder(null)
+    }
+
+    async function moveStack(stack: Stack, folderId: number | null) {
+        await post('/movestack', {stack_id: stack.stack_id, folder_id: folderId})
+        setStacks(prev => prev?.map(item =>
+            item.stack_id === stack.stack_id ? {...item, folder_id: folderId} : item))
+    }
+
+    async function deleteStack(stack: Stack) {
+        await post('/deletestack', {stack_id: stack.stack_id})
+        setStacks(prev => prev?.filter(item => item.stack_id !== stack.stack_id))
     }
 
     async function createNewStack(){
-
-        //query to create new stack
-        const response = await fetch(`${API_URL}/createstack`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type' : 'application/json'
-                },
-                body: JSON.stringify({
-                    user_id : user_id, 
-                    stack_title: '', 
-                    stack_description: '', 
-                    bg_color: defaultColors.bg_color, 
-                    border_color: defaultColors.border_color})
-            }
-        )
-
-        const jsonified = await response.json()
-
-        console.log(jsonified)
-
-        navigate(`/main/mystack/${jsonified.id}`)
-    }
-
-    async function generateAIStack(){
-        if(aiPromptRef.current) {
-            const prompt = aiPromptRef.current.value
-
-            //check if there is input in prompt
-            if(prompt.trim().length <= 0){
-                return;
-            }
-            setIsGenerating(true)
-            try {
-            const response = await fetch(`${API_URL}/api/ai`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({prompt:prompt})
-                }
-            )
-
-            const result = await response.json()
-            const cards = result.response.cards;
-            const stack_title = result.response.stackTitle;
-            const stack_description = result.response.stackDescription;
-            console.log(cards)
-
-            const createStack = await fetch(`${API_URL}/createstack`,
-                {
-                    method : 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({
-                        user_id: user_id, 
-                        stack_title: stack_title, 
-                        stack_description: stack_description,
-                        bg_color: defaultColors.bg_color, 
-                        border_color: defaultColors.border_color})
-                }
-            )
-
-            const createStackResponse = await createStack.json();
-            const stack_id = createStackResponse.id;
-
-            const createCards = await fetch(`${API_URL}/add_multiple_cards`,
-                {
-                    method : 'POST',
-                    headers: {
-                        'Content-Type' : 'application/json'
-                    },
-                    body: JSON.stringify({stack_id: stack_id, cards : cards})
-                }
-            )
-
-            const createCardsResponse = await createCards.json()
-
-            navigate(`/main/mystack/${stack_id}`)
-            } catch {
-                setIsGenerating(false)
-            }
+        try {
+            const result = await post('/createstack', {
+                stack_title: '',
+                stack_description: '',
+                bg_color: defaultColors.bg_color,
+                border_color: defaultColors.border_color,
+                folder_id: openFolder?.folder_id ?? null
+            })
+            navigate(`/main/mystack/${result.id}`)
+        } catch (err) {
+            setGenerateError(err instanceof Error ? err.message : "Couldn't start a new stack. Please try again.")
         }
     }
 
-    const modalElement =
-        <div className="library-modal" role="dialog" aria-labelledby="folder-dialog-title">
-            <button type="button" className="library-modal-mask" onClick={() => setShowModal(false)} aria-label="Close"></button>
-            <Form method="POST" className="library-modal-card">
-                <h2 id="folder-dialog-title">New folder</h2>
-                <label className="library-field">
-                    Name
-                    <input
-                        name="title"
-                        ref={folderTitle}
-                        type="text"
-                        placeholder="Biology notes"
-                    />
-                </label>
-                <label className="library-field">
-                    Description
-                    <input
-                        name="description"
-                        ref={folderDesc}
-                        type="text"
-                        placeholder="Optional"
-                    />
-                </label>
-                <div className="library-modal-actions">
-                    <button type="button" onClick={() => setShowModal(false)}>Cancel</button>
-                    <button type="submit">Save</button>
+    async function generateAIStack(event?: FormEvent<HTMLFormElement>, topic?: string){
+        event?.preventDefault()
+        const input = aiPromptRef.current
+        if (!input) return
+        if (topic) input.value = topic
+        const prompt = input.value
+
+        if(prompt.trim().length <= 0){
+            setGenerateError("Type a topic first, like “photosynthesis”.")
+            input.focus()
+            return;
+        }
+        setGenerateError(null)
+        setIsGenerating(true)
+        try {
+            const result = await post('/api/ai', {prompt: prompt})
+            // AI text can run long; trim it to what the database stores.
+            const cards = result.response.cards.map((card: {question: string, answer: string}) => ({
+                question: String(card.question ?? '').slice(0, LIMITS.cardText),
+                answer: String(card.answer ?? '').slice(0, LIMITS.cardText)
+            }));
+            const stack_title = String(result.response.stackTitle ?? '').slice(0, LIMITS.title);
+            const stack_description = String(result.response.stackDescription ?? '').slice(0, LIMITS.description);
+
+            const created = await post('/createstack', {
+                stack_title: stack_title,
+                stack_description: stack_description,
+                bg_color: defaultColors.bg_color,
+                border_color: defaultColors.border_color,
+                folder_id: openFolder?.folder_id ?? null
+            })
+            await post('/add_multiple_cards', {stack_id: created.id, cards: cards})
+            navigate(`/main/mystack/${created.id}`)
+        } catch (err) {
+            setGenerateError(err instanceof Error
+                ? err.message
+                : "Couldn't generate that stack. Please try again.")
+            setIsGenerating(false)
+        }
+    }
+
+    // ---- drag a stack onto a folder to move it (the ⋮ menu does the same by keyboard) ----
+
+    function startDrag(event: DragEvent, stack: Stack) {
+        event.dataTransfer.setData(STACK_DRAG_TYPE, String(stack.stack_id))
+        event.dataTransfer.effectAllowed = 'move'
+    }
+
+    function dropProps(target: string, folderId: number | null) {
+        return {
+            'data-drop': dropTarget === target || undefined,
+            onDragOver: (event: DragEvent) => {
+                if (!event.dataTransfer.types.includes(STACK_DRAG_TYPE)) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                if (dropTarget !== target) setDropTarget(target)
+            },
+            onDragLeave: () => setDropTarget(current => current === target ? null : current),
+            onDrop: async (event: DragEvent) => {
+                event.preventDefault()
+                setDropTarget(null)
+                const stack = stacks?.find(item => item.stack_id === Number(event.dataTransfer.getData(STACK_DRAG_TYPE)))
+                if (!stack || (stack.folder_id ?? null) === folderId) return
+                const where = folderId ? folders?.find(f => f.folder_id === folderId)?.folder_name : 'Not in a folder'
+                try {
+                    await moveStack(stack, folderId)
+                    setMoveNotice(`Moved “${stackName(stack)}” to ${where}.`)
+                } catch (err) {
+                    setMoveNotice(err instanceof Error ? err.message : "Couldn't move that stack.")
+                }
+            },
+        }
+    }
+
+    useEffect(() => {
+        if (!moveNotice) return
+        const timer = window.setTimeout(() => setMoveNotice(null), 4000)
+        return () => window.clearTimeout(timer)
+    }, [moveNotice])
+
+    // ==============================ELEMENTS==================================
+
+    // Each folder keeps one pastel, tied to its id so it never shifts.
+    function folderTint(folderId: number | null) {
+        return folderId ? FOLDER_COLORS[folderId % FOLDER_COLORS.length] : 'lilac'
+    }
+
+    function coverStyle(stack: Stack) {
+        return stack.cover_image
+            ? {backgroundImage: `url(${stack.cover_image})`}
+            : {backgroundColor: stack.bg_color || "#c5e4f8"}
+    }
+
+    function stackCard(stack: Stack) {
+        const name = stackName(stack)
+        const isDraft = Number(stack.length) === 0
+        const folder = stack.folder_id ? folders?.find(item => item.folder_id === stack.folder_id) : undefined
+        const studyLink = isDraft ? `/main/mystack/${stack.stack_id}` : `/main/quiz/${stack.stack_id}`
+        const studied = stack.last_studied
+            ? `Studied ${timeAgo(stack.last_studied)}`
+            : isDraft ? 'No cards yet' : 'Not studied yet'
+        return (
+            <article
+                key={stack.stack_id}
+                className="lib-card"
+                data-draft={isDraft || undefined}
+                draggable
+                onDragStart={(event) => startDrag(event, stack)}
+            >
+                {/* The cover repeats the Study link for mouse users only */}
+                <Link to={studyLink} className="lib-card-cover" tabIndex={-1} aria-hidden="true">
+                    <span className="lib-card-face" style={coverStyle(stack)}>
+                        {isDraft
+                            ? <span className="lib-card-tag">Draft</span>
+                            : <span className="lib-card-tag">{plural(Number(stack.length), 'card')}</span>}
+                    </span>
+                </Link>
+                <div className="lib-card-body">
+                    <h3 className="lib-card-title" title={name}>{name}</h3>
+                    <p className="lib-card-meta">
+                        {!openFolder && !showLoose && folder && <><span>{folder.folder_name}</span><span aria-hidden="true"> · </span></>}
+                        <span>{studied}</span>
+                        {stack.last_total ? <span className="lib-card-score"> · {stack.last_correct}/{stack.last_total}</span> : null}
+                    </p>
                 </div>
-            </Form>
-        </div>
+                <div className="lib-card-foot">
+                    <Link to={studyLink} className="lib-study" aria-label={isDraft ? `Add cards to ${name}` : `Study ${name}`}>
+                        <span>{isDraft ? 'Add cards' : 'Study'}</span>
+                        <span className="lib-chip" aria-hidden="true"><i className={`bi ${isDraft ? 'bi-plus-lg' : 'bi-arrow-up-right'}`}></i></span>
+                    </Link>
+                    <div className="lib-card-menu">
+                        <button
+                            type="button"
+                            className="lib-kebab"
+                            aria-label={`More actions for ${name}`}
+                            aria-expanded={openMenuId === stack.stack_id}
+                            aria-haspopup="menu"
+                            onClick={() => setOpenMenuId((current) => current === stack.stack_id ? null : stack.stack_id)}
+                        >
+                            <i className="bi bi-three-dots" aria-hidden="true"></i>
+                        </button>
+                        {openMenuId === stack.stack_id &&
+                            <div className="lib-menu" role="menu">
+                                <Link role="menuitem" to={`/main/mystack/${stack.stack_id}`} onClick={() => setOpenMenuId(null)}>
+                                    <i className="bi bi-pencil" aria-hidden="true"></i> Edit cards
+                                </Link>
+                                <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); setDialog({kind: 'moveStack', stack}) }}>
+                                    <i className="bi bi-folder-symlink" aria-hidden="true"></i> Move to folder…
+                                </button>
+                                <button type="button" role="menuitem" className="lib-menu-danger" onClick={() => { setOpenMenuId(null); setDialog({kind: 'deleteStack', stack}) }}>
+                                    <i className="bi bi-trash3" aria-hidden="true"></i> Delete…
+                                </button>
+                            </div>}
+                    </div>
+                </div>
+            </article>
+        )
+    }
+
+    function renderDialog() {
+        if (!dialog) return null
+        const close = () => setDialog(null)
+        switch (dialog.kind) {
+            case 'newFolder':
+                return <NameDialog
+                    title="New folder"
+                    submitLabel="Create folder"
+                    onClose={close}
+                    onSubmit={createFolder}
+                />
+            case 'renameFolder':
+                return <NameDialog
+                    title="Rename folder"
+                    submitLabel="Save"
+                    initial={dialog.folder.folder_name}
+                    onClose={close}
+                    onSubmit={(name) => renameFolder(dialog.folder, name)}
+                />
+            case 'deleteFolder': {
+                const count = folderCount(dialog.folder)
+                return <ConfirmDialog
+                    title={`Delete “${dialog.folder.folder_name}”?`}
+                    confirmLabel="Delete folder"
+                    onClose={close}
+                    onConfirm={() => deleteFolder(dialog.folder)}
+                >
+                    {count > 0
+                        ? <>Its {plural(count, 'stack')} won't be deleted. {count === 1 ? "It moves" : "They move"} to “Not in a folder”.</>
+                        : <>The folder is empty.</>}
+                </ConfirmDialog>
+            }
+            case 'deleteStack': {
+                const count = Number(dialog.stack.length)
+                return <ConfirmDialog
+                    title={`Delete “${stackName(dialog.stack)}”?`}
+                    confirmLabel="Delete stack"
+                    danger
+                    onClose={close}
+                    onConfirm={() => deleteStack(dialog.stack)}
+                >
+                    {count > 0 ? <>Its {plural(count, 'card')} will be deleted too. </> : null}
+                    This can't be undone.
+                </ConfirmDialog>
+            }
+            case 'moveStack':
+                return <MoveDialog
+                    stack={dialog.stack}
+                    folders={folders ?? []}
+                    onClose={close}
+                    onMove={(folderId) => moveStack(dialog.stack, folderId)}
+                    onNewFolder={() => setDialog({kind: 'newFolder'})}
+                />
+        }
+    }
+
+    const libraryTitle = openFolder ? openFolder.folder_name : showLoose ? 'Not in a folder' : 'All stacks'
+    const emptyText = query
+        ? "No stacks match that search."
+        : openFolder
+            ? "This folder is empty. Drag a stack here, or use “Move to folder…” in a stack's ⋯ menu."
+            : showLoose
+                ? "Every stack is in a folder."
+                : "No stacks yet. Generate one above, or start a blank stack."
+    const isNewLibrary = stacks !== undefined && stacks.length === 0 && !loadError
 
     return(
-        <div className="library">
+        <div className="lib">
             {isGenerating && <Generate />}
-            {showModal && modalElement}
-            <header className="library-hero">
-                <div className="library-generator">
-                    <h1 className="library-generator-title">
-                        <i className="bi bi-stars" aria-hidden="true"></i>
-                        Stack generator
+            {renderDialog()}
+
+            <header className="lib-hero">
+                <Sparkle className="lib-sparkle-a" />
+                <Sparkle className="lib-sparkle-b" />
+                <Sparkle className="lib-sparkle-c" />
+                <div className="lib-hero-inner">
+                    <p className="lib-eyebrow">Your study desk</p>
+                    <h1>
+                        {firstName ? <>Hi {firstName}, what are we </> : <>What are we </>}
+                        <span className="lib-highlight">studying</span> today?
                     </h1>
-                    <p className="library-generator-lead">Get ready for a brighter study session.</p>
-                    <p className="library-generator-hint">Open a stack below, or generate a new one.</p>
-                    <div className="library-generator-row">
-                        <label className="sr-only" htmlFor="library-topic">Topic to generate</label>
+                    <form className="lib-generator" onSubmit={generateAIStack}>
+                        <label htmlFor="library-topic" className="sr-only">Topic to generate a stack about</label>
+                        <i className="bi bi-stars lib-generator-icon" aria-hidden="true"></i>
                         <input
                             id="library-topic"
                             ref={aiPromptRef}
-                            placeholder="Try mitosis, Spanish verbs, or algebra"
+                            maxLength={LIMITS.description}
+                            placeholder="Type a topic, like mitosis or Spanish verbs"
+                            aria-describedby={generateError ? "library-generate-error" : "library-generate-hint"}
+                            aria-invalid={generateError ? true : undefined}
+                            onChange={() => generateError && setGenerateError(null)}
                         />
-                        <button type="button" onClick={generateAIStack}>
-                            <i className="bi bi-stars" aria-hidden="true"></i>
-                            Generate
+                        <button type="submit">
+                            <span>Generate</span>
+                            <span className="lib-chip" aria-hidden="true"><i className="bi bi-arrow-up-right"></i></span>
                         </button>
-                    </div>
+                    </form>
+                    {generateError
+                        ? <p id="library-generate-error" className="lib-generator-error" role="alert">
+                            <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                            {generateError}
+                          </p>
+                        : <p id="library-generate-hint" className="lib-hero-alt">
+                            AI writes the cards for you. Or{" "}
+                            <button type="button" onClick={createNewStack}>start a blank stack</button>
+                          </p>}
                 </div>
-                <div className="library-wave" aria-hidden="true"></div>
+                <div className="lib-wave" aria-hidden="true"></div>
             </header>
 
-            <section className="library-shelf" aria-labelledby="library-folders-heading">
-                <h2 id="library-folders-heading">My folders</h2>
-                <div className="library-shelf-row">
-                    <button type="button" className="library-folder library-folder-create" onClick={() => setShowModal(true)}>
-                        <div className="library-folder-tab" aria-hidden="true"></div>
-                        <div className="library-folder-body">
-                            <span className="library-cover-plus" aria-hidden="true">
-                                <i className="bi bi-plus-lg"></i>
-                            </span>
-                            <h3>New folder</h3>
-                        </div>
-                    </button>
-                    {folderElements}
-                    {visibleFolders?.length === 0 && query &&
-                        <p className="library-empty">No folders match that search.</p>}
-                </div>
-            </section>
+            <main className="lib-main">
+                {loadError &&
+                    <p className="lib-load-error" role="alert">
+                        <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                        We couldn't load your library.
+                        <button type="button" onClick={loadLibrary}>Try again</button>
+                    </p>}
 
-            <section className="library-shelf" aria-labelledby="library-stacks-heading">
-                <h2 id="library-stacks-heading">My flashcards</h2>
-                <div className="library-shelf-row">
-                    <button type="button" className="library-cover library-cover-create" onClick={createNewStack}>
-                        <span className="library-cover-plus" aria-hidden="true">
-                            <i className="bi bi-plus-lg"></i>
-                        </span>
-                        <h3>New stack</h3>
-                        <p>Start a blank deck</p>
-                    </button>
-                    {stackElements}
-                    {visibleStacks?.length === 0 && query &&
-                        <p className="library-empty">No stacks match that search.</p>}
-                    {stacks?.length === 0 && !query &&
-                        <p className="library-empty">Your first cover goes here — generate a topic or start empty.</p>}
-                </div>
-            </section>
+                {recent.length > 0 && !query &&
+                    <section className="lib-panel" aria-labelledby="lib-recent-heading">
+                        <div className="lib-panel-head">
+                            <h2 id="lib-recent-heading">Jump back in</h2>
+                            <p>Pick up where you left off.</p>
+                        </div>
+                        <ol className="lib-recent">
+                            {recent.map((stack, index) => {
+                                const percent = stack.last_total ? Math.round((stack.last_correct ?? 0) / stack.last_total * 100) : 0
+                                return (
+                                    <li key={stack.stack_id} className={`lib-recent-card${index === 0 ? ' lib-recent-featured' : ''}`}>
+                                        <div className="lib-recent-top">
+                                            <h3>{stackName(stack)}</h3>
+                                            <Link to={`/main/quiz/${stack.stack_id}`} className="lib-chip lib-chip-lg" aria-label={`Study ${stackName(stack)} again`}>
+                                                <i className="bi bi-arrow-up-right" aria-hidden="true"></i>
+                                            </Link>
+                                        </div>
+                                        <p className="lib-recent-when">Studied {timeAgo(stack.last_studied!)}</p>
+                                        <div className="lib-recent-score">
+                                            <span><strong>{stack.last_correct}</strong>/{stack.last_total} right</span>
+                                            <span>{percent}%</span>
+                                        </div>
+                                        <span className="lib-recent-bar" aria-hidden="true"><span style={{width: `${percent}%`}}></span></span>
+                                    </li>
+                                )
+                            })}
+                        </ol>
+                    </section>}
+
+                {isNewLibrary &&
+                    <section className="lib-panel lib-start" aria-labelledby="lib-start-heading">
+                        <Sparkle className="lib-sparkle-d" />
+                        <h2 id="lib-start-heading">Make your first stack</h2>
+                        <p>Pick a topic and we'll write the cards. You can edit every one.</p>
+                        <div className="lib-starters">
+                            {STARTERS.map(starter => (
+                                <button
+                                    key={starter.topic}
+                                    type="button"
+                                    className={`lib-starter lib-tone-${starter.tone}`}
+                                    onClick={() => generateAIStack(undefined, starter.topic)}
+                                >
+                                    <i className={`bi ${starter.icon}`} aria-hidden="true"></i>
+                                    <span>{starter.topic}</span>
+                                    <span className="lib-chip" aria-hidden="true"><i className="bi bi-arrow-up-right"></i></span>
+                                </button>
+                            ))}
+                        </div>
+                    </section>}
+
+                {!isNewLibrary &&
+                <section className="lib-panel lib-library" aria-labelledby="lib-library-heading">
+                    <div className="lib-panel-head">
+                        <div className="lib-library-title">
+                            <h2 id="lib-library-heading">{query ? `Results for “${searchQuery.trim()}”` : libraryTitle}</h2>
+                            {visibleStacks && <span className="lib-count">{plural(visibleStacks.length, 'stack')}</span>}
+                        </div>
+                        <div className="lib-toolbar">
+                            {openFolder &&
+                                <>
+                                    <button type="button" className="lib-tool" onClick={() => setDialog({kind: 'renameFolder', folder: openFolder})}>
+                                        <i className="bi bi-pencil" aria-hidden="true"></i> Rename
+                                    </button>
+                                    <button type="button" className="lib-tool" onClick={() => setDialog({kind: 'deleteFolder', folder: openFolder})}>
+                                        <i className="bi bi-trash3" aria-hidden="true"></i> Delete folder
+                                    </button>
+                                </>}
+                            <label className="lib-sort">
+                                <span className="sr-only">Sort stacks</span>
+                                <i className="bi bi-arrow-down-up" aria-hidden="true"></i>
+                                <select value={sort} onChange={(event) => chooseSort(event.target.value as Sort)}>
+                                    {SORTS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                                </select>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div className="lib-library-body">
+                        <nav className="lib-folders" aria-label="Folders">
+                            <ul>
+                                <li>
+                                    <button type="button" className="lib-folder" aria-current={!openFolder && !showLoose ? 'true' : undefined} onClick={() => showFolder(null)}>
+                                        <span className="lib-folder-icon lib-tone-ink" aria-hidden="true"><i className="bi bi-collection"></i></span>
+                                        <span className="lib-folder-name">All stacks</span>
+                                        <span className="lib-folder-count">{stacks?.length ?? ''}</span>
+                                    </button>
+                                </li>
+                                {folders?.map(folder => (
+                                    <li key={folder.folder_id}>
+                                        <button
+                                            type="button"
+                                            className="lib-folder"
+                                            aria-current={openFolderId === folder.folder_id ? 'true' : undefined}
+                                            onClick={() => showFolder(folder.folder_id)}
+                                            {...dropProps(`folder-${folder.folder_id}`, folder.folder_id)}
+                                        >
+                                            <span className={`lib-folder-icon lib-tone-${folderTint(folder.folder_id)}`} aria-hidden="true"><i className="bi bi-folder2"></i></span>
+                                            <span className="lib-folder-name" title={folder.folder_name}>{folder.folder_name}</span>
+                                            <span className="lib-folder-count">{folderCount(folder)}</span>
+                                        </button>
+                                    </li>
+                                ))}
+                                <li>
+                                    <button
+                                        type="button"
+                                        className="lib-folder"
+                                        aria-current={showLoose ? 'true' : undefined}
+                                        onClick={() => showFolder('none')}
+                                        {...dropProps('none', null)}
+                                    >
+                                        <span className="lib-folder-icon lib-tone-plain" aria-hidden="true"><i className="bi bi-inbox"></i></span>
+                                        <span className="lib-folder-name">Not in a folder</span>
+                                        <span className="lib-folder-count">{stacks ? looseCount : ''}</span>
+                                    </button>
+                                </li>
+                                <li>
+                                    <button type="button" className="lib-folder lib-folder-new" onClick={() => setDialog({kind: 'newFolder'})}>
+                                        <span className="lib-folder-icon" aria-hidden="true"><i className="bi bi-plus-lg"></i></span>
+                                        <span className="lib-folder-name">New folder</span>
+                                    </button>
+                                </li>
+                            </ul>
+                            <p className="lib-folders-tip">Tip: drag a stack onto a folder to move it.</p>
+                        </nav>
+
+                        <div className="lib-grid-wrap">
+                            {moveNotice && <p className="lib-move-notice" role="status"><i className="bi bi-check-circle" aria-hidden="true"></i>{moveNotice}</p>}
+                            <div className="lib-grid">
+                                {visibleStacks
+                                    ? visibleStacks.map(stackCard)
+                                    : <StackPlaceholders />}
+                            </div>
+                            {visibleStacks?.length === 0 && <p className="lib-empty">{emptyText}</p>}
+                        </div>
+                    </div>
+                </section>}
+            </main>
         </div>
+    )
+}
+
+// ==============================PLACEHOLDERS==================================
+
+// Grey shapes in the place of stacks while they load.
+function StackPlaceholders() {
+    return <>
+        {[0, 1, 2, 3, 4, 5].map(index => (
+            <div key={index} className="lib-card lib-card-placeholder" aria-hidden="true">
+                <span className="lib-card-cover"><span className="lib-card-face"></span></span>
+                <span className="lib-card-body"><span></span><span></span></span>
+            </div>
+        ))}
+        <span className="sr-only" role="status">Loading your stacks…</span>
+    </>
+}
+
+// ==============================DIALOGS==================================
+
+// Shared frame: closes on Escape or a click outside, keeps errors inside.
+function DialogFrame({title, onClose, onSubmit, children, actions}: {
+    title: string
+    onClose: () => void
+    onSubmit: (event: FormEvent<HTMLFormElement>) => void
+    children?: ReactNode
+    actions: ReactNode
+}) {
+    useEffect(() => {
+        function closeOnEscape(event: KeyboardEvent) {
+            if (event.key === "Escape") onClose()
+        }
+        document.addEventListener("keydown", closeOnEscape)
+        return () => document.removeEventListener("keydown", closeOnEscape)
+    }, [onClose])
+
+    return (
+        <div className="library-modal" role="dialog" aria-modal="true" aria-labelledby="library-dialog-title">
+            <button type="button" className="library-modal-mask" onClick={onClose} aria-label="Close" tabIndex={-1}></button>
+            <form className="library-modal-card" onSubmit={onSubmit}>
+                <h2 id="library-dialog-title">{title}</h2>
+                {children}
+                <div className="library-modal-actions">{actions}</div>
+            </form>
+        </div>
+    )
+}
+
+// Runs an async action, showing a busy state and any error in the dialog.
+function useDialogAction(onClose: () => void) {
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    async function run(action: () => Promise<unknown>) {
+        setBusy(true)
+        setError(null)
+        try {
+            await action()
+            onClose()
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
+            setBusy(false)
+        }
+    }
+    return {busy, error, run}
+}
+
+function NameDialog({title, submitLabel, initial = '', onClose, onSubmit}: {
+    title: string
+    submitLabel: string
+    initial?: string
+    onClose: () => void
+    onSubmit: (name: string) => Promise<unknown>
+}) {
+    const [name, setName] = useState(initial)
+    const {busy, error, run} = useDialogAction(onClose)
+    const trimmed = name.trim()
+    const unchanged = trimmed === initial.trim()
+
+    return (
+        <DialogFrame
+            title={title}
+            onClose={onClose}
+            onSubmit={(event) => {
+                event.preventDefault()
+                if (trimmed && !unchanged) run(() => onSubmit(trimmed))
+            }}
+            actions={<>
+                <button type="button" onClick={onClose}>Cancel</button>
+                <button type="submit" disabled={!trimmed || unchanged || busy}>
+                    {busy ? "Saving…" : submitLabel}
+                </button>
+            </>}
+        >
+            <label className="library-field">
+                Name
+                <input
+                    type="text"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    maxLength={LIMITS.folderName}
+                    placeholder="Biology notes"
+                    autoFocus
+                    required
+                />
+            </label>
+            {error && <p className="library-dialog-error" role="alert">{error}</p>}
+        </DialogFrame>
+    )
+}
+
+function ConfirmDialog({title, confirmLabel, danger = false, onClose, onConfirm, children}: {
+    title: string
+    confirmLabel: string
+    danger?: boolean
+    onClose: () => void
+    onConfirm: () => Promise<unknown>
+    children: ReactNode
+}) {
+    const {busy, error, run} = useDialogAction(onClose)
+    return (
+        <DialogFrame
+            title={title}
+            onClose={onClose}
+            onSubmit={(event) => {
+                event.preventDefault()
+                run(onConfirm)
+            }}
+            actions={<>
+                <button type="button" onClick={onClose} autoFocus>Cancel</button>
+                <button type="submit" className={danger ? "library-button-danger" : undefined} disabled={busy}>
+                    {busy ? "Working…" : confirmLabel}
+                </button>
+            </>}
+        >
+            <p className="library-dialog-text">{children}</p>
+            {error && <p className="library-dialog-error" role="alert">{error}</p>}
+        </DialogFrame>
+    )
+}
+
+function MoveDialog({stack, folders, onClose, onMove, onNewFolder}: {
+    stack: Stack
+    folders: Folder[]
+    onClose: () => void
+    onMove: (folderId: number | null) => Promise<unknown>
+    onNewFolder: () => void
+}) {
+    const [choice, setChoice] = useState<number | null>(stack.folder_id ?? null)
+    const {busy, error, run} = useDialogAction(onClose)
+    const options: {id: number | null, label: string}[] = [
+        {id: null, label: "No folder (My stacks)"},
+        ...folders.map(folder => ({id: folder.folder_id, label: folder.folder_name}))
+    ]
+
+    return (
+        <DialogFrame
+            title={`Move “${stackName(stack)}”`}
+            onClose={onClose}
+            onSubmit={(event) => {
+                event.preventDefault()
+                run(() => onMove(choice))
+            }}
+            actions={<>
+                <button type="button" onClick={onClose}>Cancel</button>
+                <button type="submit" disabled={busy || choice === (stack.folder_id ?? null)}>
+                    {busy ? "Moving…" : "Move"}
+                </button>
+            </>}
+        >
+            {folders.length === 0 ?
+                <p className="library-dialog-text">
+                    You don't have any folders yet.{" "}
+                    <button type="button" className="library-link-button" onClick={onNewFolder}>Create one</button>
+                </p> :
+                <fieldset className="library-move-list">
+                    <legend className="sr-only">Folder</legend>
+                    {options.map(option => (
+                        <label key={option.id ?? 'none'} className="library-move-option">
+                            <input
+                                type="radio"
+                                name="folder"
+                                checked={choice === option.id}
+                                onChange={() => setChoice(option.id)}
+                            />
+                            <i className={`bi ${option.id ? "bi-folder2" : "bi-collection"}`} aria-hidden="true"></i>
+                            {option.label}
+                        </label>
+                    ))}
+                </fieldset>}
+            {error && <p className="library-dialog-error" role="alert">{error}</p>}
+        </DialogFrame>
     )
 }

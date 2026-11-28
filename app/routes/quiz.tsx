@@ -1,429 +1,803 @@
 import type {Route} from './+types/home'
-import { useState, useRef, useEffect, use } from "react";
-import { redirect,useFetcher,useLoaderData,useNavigate, useParams, type ActionFunctionArgs } from "react-router";
-import {AnimatePresence, motion} from 'framer-motion'
-import {API_URL} from '../config.js'
+import { useState, useRef, useEffect } from "react";
+import { Link, useBlocker, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
+import {AnimatePresence, MotionConfig, motion, useMotionValue, useTransform, type PanInfo} from 'framer-motion'
+import { ConfirmDialog } from '../components/feedback'
+import { API_URL } from '../config.js'
+import { QuizBar, SPARKLE, formatDuration } from '../components/quizChrome'
 import '../app.css';
 
+// ?cards=12,15 studies just those cards (e.g. the ones you missed last time).
+// ?start=test|review skips the start screen (used by "Retake" on the results page).
 export async function loader({request, params} : Route.LoaderArgs){
-    const {getUserId} = await import('../sessions.server')
-    const user_id = await getUserId(request)
+    const {backendFetch} = await import('../sessions.server')
+    const stack = await backendFetch(request, '/studystack', {stack_id : params.stackid})
+    const url = new URL(request.url)
+    const only = url.searchParams.get('cards')
+    const startParam = url.searchParams.get('start')
+    const start = startParam === 'test' || startParam === 'review' ? startParam : null
+    if (only && /^\d+(,\d+)*$/.test(only)) {
+        const wanted = new Set(only.split(',').map(Number))
+        const subset = stack.cards.filter((card: Card) => wanted.has(card.card_id))
+        // Retrying missed cards always goes straight into a test.
+        if (subset.length > 0) return {...stack, cards: subset, subset: true, start: start ?? 'test'}
+    }
+    return {...stack, subset: false, start}
+}
 
-    const response = await fetch(`${API_URL}/studystack`, 
-        {
-            method: 'POST',
-            headers: 
-            {
-                'Content-Type' : 'application/json'
-            },
-            body: JSON.stringify({stack_id : params.stackid})
-        }
+// Remount when the URL changes (e.g. "Study missed cards") so state starts fresh.
+export default function QuizRoute(){
+    const location = useLocation()
+    const params = useParams()
+    return (
+        // Respect "reduce motion": cards fade instead of flying and flipping.
+        <MotionConfig reducedMotion="user">
+            <QuizPage key={`${params.stackid}${location.search}`} />
+        </MotionConfig>
     )
-
-    const result = await response.json()
-
-    return result
-        
-
 }
 
-export async function action({request} : ActionFunctionArgs){
-    const {commitSession, getSession} = await import('../sessions.server')
-    const session = await getSession(request.headers.get('Cookie'))
-    const formData = await request.formData()
-    session.set('results', JSON.parse(formData.get('results') as string))
-
-    return redirect('/main/quiz/results', {
-        headers: {
-            'Set-Cookie'  : await commitSession(session)
-        }
-    })
+type Card = {
+    card_id: number
+    question: string
+    answer: string
+    image?: string | null
 }
 
-export default function QuizPage(){
+type LastSession = {correct: number, total: number, finished_at: number} | null
+
+const FLIP_HINT_KEY = 'notable.quiz.flipped'
+// Beyond this many cards, one segment per card gets too thin to read.
+const MAX_SEGMENTS = 40
+
+function timeAgo(seconds: number) {
+    const diff = Math.max(0, Date.now() / 1000 - seconds)
+    if (diff < 60) return 'just now'
+    if (diff < 3600) return `${Math.floor(diff / 60)} min ago`
+    if (diff < 86400) return `${Math.floor(diff / 3600)} h ago`
+    const days = Math.floor(diff / 86400)
+    if (days === 1) return 'yesterday'
+    if (days < 30) return `${days} days ago`
+    return `${Math.floor(days / 30)} mo ago`
+}
+
+function readFlag(key: string) {
+    try { return window.localStorage.getItem(key) === '1' } catch { return false }
+}
+function writeFlag(key: string) {
+    try { window.localStorage.setItem(key, '1') } catch { /* private mode: just show the hint again */ }
+}
+
+// How the current card leaves and the next one arrives. Passed through
+// AnimatePresence's `custom`, so the leaving card uses the latest direction.
+type Motion = {mode: 'test' | 'review', fling: number, enter: number, exit: number}
+const cardVariants = {
+    enter: (m: Motion) => m.mode === 'test'
+        ? {opacity: 0, scale: 0.96, y: 26, x: 0, rotate: 0}
+        : {opacity: 0, x: m.enter, y: 0, scale: 1, rotate: 0},
+    center: (m: Motion) => ({
+        opacity: 1, scale: 1, y: 0, x: 0, rotate: 0,
+        transition: m.mode === 'test' ? {type: 'spring' as const, stiffness: 240, damping: 22} : {duration: 0.3}
+    }),
+    exit: (m: Motion) => m.mode === 'test'
+        ? {x: m.fling, opacity: 0, rotate: m.fling > 0 ? 9 : -9, scale: 0.92, transition: {duration: 0.35}}
+        : {x: m.exit, opacity: 0, transition: {duration: 0.3}}
+}
+
+function QuizPage(){
     const params = useParams();
     const stackId = params.stackid
     const stack = useLoaderData<typeof loader>()
-    console.log(stack)
-    const [cards, setCards] = useState<Object[]>(stack.cards);
-    const [correct, setCorrect] = useState<number>(0);
-    const [incorrect, setIncorrect] = useState<number>(0);
-    const [currentCard, setCurrentCard] = useState<number>(0);
-    const cardsContainer = useRef(null);
-    const [rightAns, setRightAns] = useState<any>()
-    const [exit, setExit] = useState<any>('100vw')
-    const [enter, setEnter] = useState<any>('100vw')
-    const [direction, setDirection] = useState<Object>({
-        enter: '',
-        exit: ''
-    })
-    const [myCard, setMyCard] = useState(cards[currentCard])
-    const [track, setTrack] = useState<boolean>(true)
-    const [answerTrack, setAnswerTrack] = useState<boolean[]>([])
-    const [completed, setCompleted] = useState<boolean>(false)
-    const fetcher = useFetcher()
-    
-    function setResults(){
-        
+    const cards: Card[] = stack.cards
+    const isSubset: boolean = stack.subset
+    const lastSession: LastSession = stack.last_session ?? null
+    const title: string = stack.stack_details?.stack_title || "Untitled stack"
+    const deckColor: string = stack.stack_details?.bg_color || '#E4DCF7'
+    const navigate = useNavigate()
 
-    }
+    const [phase, setPhase] = useState<'start' | 'session' | 'done'>(stack.start ? 'session' : 'start')
+    const [currentCard, setCurrentCard] = useState<number>(0);
+    const [isFlipped, setIsFlipped] = useState(false)
+    // Tracked mode: one right/wrong mark per card, in order. answerTrack.length
+    // is always the index of the next card to mark.
+    const [track, setTrack] = useState<boolean>(stack.start !== 'review')
+    const [answerTrack, setAnswerTrack] = useState<boolean[]>([])
+    const [motionState, setMotionState] = useState<Motion>({mode: 'test', fling: 600, enter: 400, exit: -400})
+    const [notice, setNotice] = useState<string | null>(null)
+    const [menuOpen, setMenuOpen] = useState(false)
+    const [helpOpen, setHelpOpen] = useState(false)
+    const [hintSeen, setHintSeen] = useState(false)
+    const [burst, setBurst] = useState(0)
+    const startedAt = useRef<number>(Date.now())
+    const [elapsed, setElapsed] = useState<number>(0)
+
+    useEffect(() => { setHintSeen(readFlag(FLIP_HINT_KEY)) }, [])
+
+    const correct = answerTrack.filter(Boolean).length
+    const incorrect = answerTrack.length - correct
+    let streak = 0
+    for (let i = answerTrack.length - 1; i >= 0 && answerTrack[i]; i--) streak++
+    const myCard = cards[currentCard]
 
     function flipIt(){
-        setMyCard(prev => ({...prev, isFlipped: !prev.isFlipped}))
+        setIsFlipped(prev => !prev)
+        if (!hintSeen) {
+            setHintSeen(true)
+            writeFlag(FLIP_HINT_KEY)
+        }
     }
 
-    function answerClick(answer: string) {
+    function showCard(index: number) {
+        setIsFlipped(false)
+        setCurrentCard(index)
+    }
 
-        if (answer == 'correct') {
-            setRightAns(500)
-            setCorrect(prev => prev + 1)
-            setAnswerTrack(prev => [...prev, true])
-        } else {
-            setRightAns(-500)
-            setIncorrect(prev => prev + 1)
-            setAnswerTrack(prev => [...prev, false])
-        }
+    function begin(test: boolean) {
+        setTrack(test)
+        setAnswerTrack([])
+        setNotice(null)
+        setMotionState(m => ({...m, mode: test ? 'test' : 'review'}))
+        startedAt.current = Date.now()
+        showCard(0)
+        setPhase('session')
+    }
 
-        if(currentCard < cards.length - 1)
-            setCurrentCard(prev => prev + 1)
+    function answerClick(answer: 'correct' | 'incorrect') {
+        // Mark only after seeing the answer, and once per card: ignores repeat
+        // presses while the last card leaves.
+        if (!isFlipped) return
+        if (answerTrack.length !== currentCard || answerTrack.length >= cards.length) return
+        setMotionState(m => ({...m, mode: 'test', fling: answer === 'correct' ? 600 : -600}))
+        if (answer === 'correct') setBurst(n => n + 1)
+        // Checked again against the latest marks, in case keys arrive faster
+        // than the page re-renders.
+        setAnswerTrack(prev =>
+            prev.length !== currentCard || prev.length >= cards.length
+                ? prev
+                : [...prev, answer === 'correct'])
+        if (currentCard < cards.length - 1) showCard(currentCard + 1)
     }
 
     function nextClick(){
-        if( currentCard != cards.length - 1){
-            setExit('-100vw')
-            setEnter('100vw')
-            setCurrentCard(prev => prev + 1)
+        if (currentCard < cards.length - 1){
+            setMotionState(m => ({...m, mode: 'review', exit: -400, enter: 400}))
+            showCard(currentCard + 1)
             return
         }
-
-        setCompleted(true)
-
+        setElapsed(Date.now() - startedAt.current)
+        setPhase('done')
     }
-    
+
     function prevClick(){
-        if(currentCard != 0){
-            setExit('100vw')
-            setEnter('-100vw')
-            setCurrentCard(prev => prev - 1)
+        if (currentCard > 0){
+            setMotionState(m => ({...m, mode: 'review', exit: 400, enter: -400}))
+            showCard(currentCard - 1)
         }
     }
 
-    function trackProgress(){
-        
-       if(answerTrack.length != currentCard){
-            //this section sets the untracked cards to correctly answered
-            const arr = Array(currentCard - answerTrack.length).fill(true)
-            setAnswerTrack(prev => [...prev, ...arr])
-            setCorrect(currentCard)
+    // Two modes: "Test yourself" (mark each card right or wrong, get a score)
+    // and "Just review" (flip through freely, no score).
+    function setTestMode(on: boolean){
+        setMenuOpen(false)
+        if (on === track) return
+        if (on && currentCard !== answerTrack.length) {
+            // Cards you flipped past weren't marked, so they don't count either way:
+            // go back to the first card that still needs a mark.
+            showCard(answerTrack.length)
+            setNotice(`Back to card ${answerTrack.length + 1}, the first one you haven't marked yet.`)
+        } else {
+            setNotice(on ? null : "Just reviewing now: no marks, no score.")
         }
-
-        setTrack(prev => !prev)
+        setMotionState(m => ({...m, mode: on ? 'test' : 'review'}))
+        setTrack(on)
     }
 
     function undo(){
-        if(answerTrack.length == 0)
-            return
-
-        const last = answerTrack[answerTrack.length-1]
-        if(last){
-            setCorrect(prev => prev - 1)
-        }else{
-            setIncorrect(prev => prev - 1)
-        }
-
-        setCurrentCard(prev => prev - 1)
-        setAnswerTrack(prev =>prev.slice(0, -1))
+        if (answerTrack.length === 0 || answerTrack.length >= cards.length) return
+        setAnswerTrack(prev => prev.slice(0, -1))
+        showCard(answerTrack.length - 1)
     }
 
-    console.log(answerTrack)
-    
-    useEffect(() => {
-        console.log(stack.stack_details.stack_id)
-        //checks if user is done answering 
-        if(answerTrack.length == cards.length){
-            const results = {
-            tracked: track,
-            answerTrack: answerTrack,
-            cards: cards,
-            title: stack.stack_details.stack_title,
-            stackId: stackId
+    function onSwipe(direction: 'left' | 'right') {
+        if (track) {
+            answerClick(direction === 'right' ? 'correct' : 'incorrect')
+        } else if (direction === 'left') {
+            nextClick()
+        } else {
+            prevClick()
         }
+    }
 
-        fetcher.submit(
-            {results : JSON.stringify(results)},
-            {method: 'post'}
-        )
-
-            return
+    useEffect(() => {
+        //checks if user is done answering
+        if(cards.length > 0 && answerTrack.length == cards.length){
+            // Only the right/wrong pattern goes in the URL ("1101"); the results
+            // page loads the cards itself. (This used to go in the session cookie,
+            // which overflowed its ~4 KB limit on stacks with photos or many cards.)
+            const answers = answerTrack.map(answer => answer ? '1' : '0').join('')
+            const seconds = Math.round((Date.now() - startedAt.current) / 1000)
+            const only = isSubset ? `&cards=${cards.map(card => card.card_id).join(',')}` : ''
+            // Last time's score, for "up from 60%". Only comparable on a full run.
+            const prev = !isSubset && lastSession && lastSession.total > 0
+                ? `&prev=${Math.round(lastSession.correct / lastSession.total * 100)}` : ''
+            // Saved for the library ("Jump back in", last score). keepalive lets it finish
+            // while the page moves on; a failure here only means it isn't listed.
+            fetch(`${API_URL}/recordstudy`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    stack_id: stackId,
+                    correct: answerTrack.filter(Boolean).length,
+                    total: answerTrack.length,
+                    seconds
+                }),
+                keepalive: true
+            }).catch(() => {})
+            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}${only}${prev}`)
         }
     }, [answerTrack])
 
-    useEffect(() => {
-        if(currentCard < cards.length)
-            setMyCard(cards[currentCard])
-    }, [currentCard])
+    // Leaving mid-test throws away the marks (they're saved at the end), so any way
+    // out (close, Back, Escape) asks first. Going to the results page is the
+    // normal finish and is never blocked.
+    const blocker = useBlocker(({currentLocation, nextLocation}) =>
+        phase === 'session' && track && answerTrack.length > 0 &&
+        !nextLocation.pathname.startsWith('/main/quiz/results') &&
+        currentLocation.pathname + currentLocation.search !== nextLocation.pathname + nextLocation.search
+    )
 
-    useEffect(() => {
-        const newCards = cards.map(card => ({...card, isFlipped: false}))
-        setCards(newCards)
-    }, [])
-    
-
-    return(
-        <div
-            className="
-                bg-[#522258] min-h-screen p-[1rem] w-full overflow-x-hidden">
-            
-            {completed && track ? 
-            <TrackResultsModal cards={cards} answers={answerTrack} correct={correct} incorrect={incorrect}/> : completed && !track ?
-            <NonTrackResults total={cards.length} />:
-            <div 
-                className="mt-[2rem] w-full min-h-[440px] 
-                flex flex-col justify-center items-center 
-                no-scrollbar snap-x snap-mandatory relative gap-[1rem]"
-                ref={cardsContainer}>
-                <p  
-                    className="text-xl sm:text-2xl font-semibold text-[#f4f4f4] max-w-[800px] w-full mb-[2rem]">
-                    {stack.stack_details.stack_title}
-                </p>
-                {track &&
-                    <div className='flex justify-between max-w-[800px] w-full font-semibold text-white'>
-                        <div className='text-[white] flex gap-[0.5rem] items-center'>
-                            <div className=' flex items-center justify-center bg-[#D65555]   w-[40px] h-[40px] rounded-[20px]'>{incorrect}</div>
-                            <p className=''>Incorrect</p>
-                        </div>
-                       <div className='text-[white] flex gap-[0.5rem] items-center'>
-                            <p>Correct</p>
-                            <div className='flex items-center justify-center  bg-[#6BAB52]   w-[40px] h-[40px] rounded-[20px]'>{correct}</div>
-                        </div>
-                    </div>
-                }    
-                <div className=' max-w-[800px] w-full min-h-[500px] sm:min-h-[400px] relative'>
-                    <AnimatePresence mode='sync' >
-                        { track ? 
-                            <motion.div
-                                key={myCard.card_id}
-
-                                initial={{ opacity: 0, scale: 0.95, y: 30 }}
-                                animate={{ opacity: 1, scale: 1, y: 0 }}
-                                exit={{
-                                    x: rightAns,
-                                    opacity: 0,
-                                    rotate: rightAns > 0 ? 6 : -6,
-                                    scale: 0.9
-                                }}
-
-                                transition={{
-                                    type: "spring",
-                                    stiffness: 220,
-                                    damping: 20
-                                }}
-
-                                className="
-                                w-full
-                                flex items-center justify-center
-                                snap-center
-                                perspective-1000
-                                bg-[#522258]
-                                absolute"
-                            >
-                            <motion.div
-                                animate={{rotateY: myCard.isFlipped ? 180 : 0}}
-                                transition={{ duration: 0.3, ease: 'easeOut' }}
-                                className="perspective-[1000px] transform-3d relative flex front w-full  
-                                    min-w-[30] w-full min-h-[500px] sm:min-h-[400px]  font-medium text-lg text-[#272626]">
-
-                                <motion.div 
-                                    onClick={() => flipIt(myCard.card_id)}
-                                    className=" 
-                                    p-[1.5rem] flex justify-center items-center sm:p-[2rem] text-center 
-                                    backface-hidden cursor-pointer absolute 
-                                    min-w-full front min-h-full 
-                                    bg-[#f4f4f4] border-[1rem]  border-[#822b8d80] rounded-[10px]">
-                                    <div className="flex flex-col items-center gap-[1rem]">
-                                        {myCard.image && <img src={myCard.image} alt="" className="max-h-[180px] w-auto rounded-[8px] object-contain" />}
-                                        {myCard.question}
-                                    </div>
-                                </motion.div>
-                                <motion.div
-                                    onClick={() => flipIt(myCard.card_id)}
-                                    className="
-                                    p-[1.5rem] flex justify-center items-center sm:p-[2rem] text-center 
-                                    backface-hidden rotate-y-180
-                                    cursor-pointer absolute 
-                                    min-w-full min-h-full bg-[#f4f4f4] 
-                                    border-[1rem]  border-[#822b8d80] rounded-[10px]
-                                    back">
-                                    {myCard.answer}
-                                </motion.div>
-                            </motion.div>
-                        </motion.div> :
-
-                        <motion.div 
-                            className='h-full w-full  perspective-1000 absolute'
-                            key={myCard.card_id}
-                            onClick={flipIt}
-                            initial={{opacity: 0, x: enter}}
-                            animate={{x:0, opacity: 1}}
-                            exit={{x: exit, opacity: 0}}
-                            transition={{duration: 0.3}}
-                            >
-                            <motion.div 
-                                className='w-full h-full transform-3d perspective-1000'
-                                animate={{rotateY: myCard.isFlipped ? 180 : 0}}
-                                transition={{duration: 0.3}}
-                                >
-                                <motion.div 
-                                    className='card front backface-hidden'>
-                                    <div className="flex flex-col items-center gap-[1rem]">
-                                        {myCard.image && <img src={myCard.image} alt="" className="max-h-[180px] w-auto rounded-[8px] object-contain" />}
-                                        {myCard.question}
-                                    </div>
-                                </motion.div>
-                                <motion.div 
-                                    className='card back backface-hidden rotate-y-180'>{myCard.answer}</motion.div>
-                            </motion.div>
-                        </motion.div>
-
-                        }
-                        
-                    </AnimatePresence>
-                </div>
-                <div className="flex flex-wrap sm:flex-nowrap text-white justify-center items-center gap-[1.5rem] mt-[1rem] w-full max-w-[700px] relative">
-                    <div className='flex items-center justify-center sm:absolute sm:left-0 gap-[0.5rem]'>
-                        <p>Track Progress</p>
-                        <div className='w-[45px] h-[16px] rounded-[10px] bg-white relative hover:cursor-pointer'
-                            onClick={() => trackProgress()}>
-                            <div 
-                                style={{backgroundColor: track ? 'skyblue' : 'gray', right : track ? 0 : 20}}
-                                className='h-[25px] w-[25px] rounded-[15px] bg-black absolute top-[-5px]'>
-
-                            </div>
-                        </div>
-                    </div>
-                    <div className='flex gap-[1rem] items-center'>
-                    {track ?
-
-                    <button 
-                        type='button'
-                        onClick={() => answerClick('incorrect')}
-                        className="
-                            border-[#D65555] border-4 
-                            quiz-nav-btn bg-white text-[#D65555]
-                            hover:bg-[#D65555] hover:text-white"><i className='bi bi-x'></i></button> :
-                    <button 
-                        type='button'
-                        onClick={() => prevClick()}
-                        className="
-                            border-[gray] border-4
-                             quiz-nav-btn bg-white text-[gray]
-                            hover:bg-[gray] hover:text-white"><i className='bi bi-arrow-left'></i></button>
-
-                    }
-                    
-                    <p> {currentCard + 1} / {stack.cards.length} </p>
-                    {track ? 
-                    <button 
-                        type='button'
-                        onClick={() => answerClick('correct')}
-                        className="
-                            border-[#6BAB52] border-4
-                            quiz-nav-btn bg-white text-[#6BAB52]
-                            hover:bg-[#6BAB52] hover:text-white"><i className='bi bi-check-lg'></i></button> :
-                    <button 
-                        type='button'
-                        onClick={() => nextClick()}
-                        className="
-                            border-[gray] border-4
-                             quiz-nav-btn bg-white text-[gray]
-                             hover:bg-[gray]
-                             "><i className='bi bi-arrow-right'></i></button>
-
-                    }
-                    </div>
-                    {
-                        track &&
-                        <div 
-                            className='sm:absolute sm:right-3 text-xl'
-                            onClick={() => undo()}>
-                            <button>
-                                <i className='bi bi-arrow-90deg-left'></i>
-                            </button>
-                        </div>
-                    }
-                    
-                    
-                </div>
-            </div>
+    // Keyboard: Space/Enter flips; in tracked mode ← marks wrong, → marks right,
+    // Backspace undoes; otherwise ← / → move between cards. ? lists the keys.
+    const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {})
+    keyHandler.current = (event: KeyboardEvent) => {
+        if (cards.length === 0 || blocker.state === 'blocked') return
+        if (event.ctrlKey || event.metaKey || event.altKey) return
+        if (menuOpen || helpOpen) {
+            if (event.key === 'Escape') {
+                event.preventDefault()
+                setMenuOpen(false)
+                setHelpOpen(false)
             }
-        </div>
-    )
-    
-}
+            return
+        }
+        // With nothing focused the target is the document, which has no closest().
+        const target = event.target instanceof Element ? event.target : null
+        if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+        if (event.key === 'Escape') {
+            navigate('/main/mystack')
+            return
+        }
+        if (phase === 'start') {
+            if (event.key === 't' || event.key === 'T') begin(true)
+            else if (event.key === 'r' || event.key === 'R') begin(false)
+            return
+        }
+        if (phase !== 'session') return
+        // Let buttons and links handle their own Space/Enter.
+        const onControl = target?.closest('button, a') && !target?.closest('[data-card-face]')
 
-function NonTrackResults(props:any){
-    const totalCards = props.total
+        if (event.key === '?' || (event.key === '/' && event.shiftKey)) {
+            setHelpOpen(true)
+        } else if ((event.key === ' ' || event.key === 'Enter') && !onControl) {
+            event.preventDefault()
+            flipIt()
+        } else if (event.key === 'ArrowLeft') {
+            event.preventDefault()
+            track ? answerClick('incorrect') : prevClick()
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault()
+            track ? answerClick('correct') : nextClick()
+        } else if (event.key === 'Backspace' && track) {
+            event.preventDefault()
+            undo()
+        }
+    }
+    useEffect(() => {
+        const listener = (event: KeyboardEvent) => keyHandler.current(event)
+        document.addEventListener('keydown', listener)
+        return () => document.removeEventListener('keydown', listener)
+    }, [])
 
-    return(
-        <div className='w-full p-[1rem] bg-white flex flex-col gap-[2rem] rounded-[10px]'>
-            <p className='text-2xl font-semibold'>Congratulations! You have reviewed all cards</p>
-            <div className='flex gap-[1rem]'>
-                <div>
-                    <p>Total Cards</p>
-                    <p className='text-4xl font-semibold'>{totalCards}</p>
-                </div>
-                <div>
-                    <div>Time Taken</div>
-                    <div className='text-4xl font-semibold'>15:08 </div>
-                </div>
-            </div>
-            <div className='flex gap-[1rem]'>
-                <button 
-                    className='w-[150px] h-[40px] border rounded-[10px]'
-                    onClick={() => window.location.reload()}>Retake</button>
-                <button className='w-[150px] h-[40px] border rounded-[10px]'>Exit</button>
-            </div>
-        </div>
-    )
-}
-
-function TrackResultsModal(props:any){
-    const correct = props.correct;
-    const incorrect = props.incorrect;
-    const cards = props.cards
-    const answerTrack = props.answers
-
-    const cardElements = cards.map((card, index) => {
+    // Nothing to study yet: point to the editor instead of rendering an empty deck.
+    if (cards.length === 0) {
         return(
-            <div className='w-[300px] bg-white rounded-[10px] overflow-hidden'>
-                <div className='h-[30px]' style={{backgroundColor: answerTrack[index] ? '#6BAB52' : '#D65555'}}>
-
-                </div>
-                <div className='p-[1rem] flex flex-col gap-[1rem]'>
-                    <div className='h-[100px]'>{card.question}</div>
-                    <div>Answer:
-                        <div className='p-[1rem] bg-[#D9D9D9] rounded-[5px]'>
-                            <p>{card.answer}</p>
-                        </div>
+            <div className="quiz-page">
+                <QuizBar title={title} onClose={() => navigate('/main/mystack')} />
+                <div className="quiz-empty">
+                    <DeckPreview color={deckColor} title={title} count={0} />
+                    <h1>This stack has no cards yet</h1>
+                    <p>Add a few cards, then come back to study.</p>
+                    <div className="quiz-start-links">
+                        <Link to={`/main/mystack/${stackId}`} className="quiz-cta">
+                            Add cards
+                            <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-up-right"></i></span>
+                        </Link>
+                        <Link to="/main/mystack" className="quiz-text-link">Back to stacks</Link>
                     </div>
-                    
                 </div>
             </div>
         )
-    })
-    
+    }
+
+    const isLast = currentCard === cards.length - 1
+    const remainingBehind = Math.min(2, cards.length - currentCard - 1)
+
     return(
-        <div>
-            <div>
-                <p>{correct} out of {cards.length}</p>
-                <div>
-                    <button>Retake</button>
-                    <button>Exit</button>
+        <div className="quiz-page" style={{'--deck': deckColor} as React.CSSProperties}>
+            <QuizBar
+                title={phase === 'session' ? title : ''}
+                onClose={() => navigate('/main/mystack')}
+                position={phase === 'session' ? `${currentCard + 1} / ${cards.length}` : undefined}
+                menu={phase === 'session' ? <>
+                    <button
+                        type="button"
+                        className="quiz-menu-btn"
+                        aria-label="Session options"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={() => setMenuOpen(open => !open)}>
+                        <i className="bi bi-three-dots" aria-hidden="true"></i>
+                    </button>
+                    {menuOpen && <>
+                        <div className="quiz-menu-mask" onClick={() => setMenuOpen(false)}></div>
+                        <div className="quiz-menu" role="menu">
+                            <button type="button" role="menuitem" onClick={() => setTestMode(!track)}>
+                                <i className={`bi ${track ? 'bi-eye' : 'bi-patch-question'}`} aria-hidden="true"></i>
+                                {track ? 'Switch to just reviewing' : 'Switch to testing yourself'}
+                            </button>
+                            <Link role="menuitem" to={`/main/mystack/${stackId}`}>
+                                <i className="bi bi-pencil" aria-hidden="true"></i>
+                                Edit cards
+                            </Link>
+                            <button type="button" role="menuitem" className="quiz-menu-keys" onClick={() => { setMenuOpen(false); setHelpOpen(true) }}>
+                                <i className="bi bi-keyboard" aria-hidden="true"></i>
+                                Keyboard shortcuts
+                            </button>
+                        </div>
+                    </>}
+                </> : undefined}
+            />
+
+            {phase === 'session' &&
+                <Segments
+                    total={cards.length}
+                    current={currentCard}
+                    marks={track ? answerTrack : null}
+                />}
+
+            {phase === 'start' &&
+                <StartScreen
+                    title={title}
+                    color={deckColor}
+                    count={cards.length}
+                    lastSession={lastSession}
+                    stackId={stackId}
+                    onStart={begin}
+                />}
+
+            {phase === 'done' &&
+                <ReviewDone
+                    total={cards.length}
+                    elapsed={elapsed}
+                    onTest={() => begin(true)}
+                    onReview={() => begin(false)}
+                    onExit={() => navigate('/main/mystack')}
+                />}
+
+            {phase === 'session' &&
+            <div className="quiz-session">
+                {isSubset &&
+                    <p className="quiz-subset">
+                        Retrying the {cards.length} {cards.length === 1 ? "card" : "cards"} you missed ·{" "}
+                        <Link to={`/main/quiz/${stackId}`}>Study all cards</Link>
+                    </p>}
+                {notice &&
+                    <p className="quiz-notice" role="status">{notice}</p>}
+
+                {/* Grows to fill the screen; the deck sits behind the current card */}
+                <div className="quiz-stage">
+                    {remainingBehind >= 2 && <span className="quiz-deck-layer quiz-deck-layer-2" aria-hidden="true"></span>}
+                    {remainingBehind >= 1 && <span className="quiz-deck-layer quiz-deck-layer-1" aria-hidden="true"></span>}
+                    <AnimatePresence mode="sync" custom={motionState} initial={false}>
+                        <SwipeCard
+                            key={myCard.card_id}
+                            custom={motionState}
+                            canSwipe={!track || isFlipped}
+                            test={track}
+                            onSwipe={onSwipe}>
+                            <CardFaces
+                                card={myCard}
+                                isFlipped={isFlipped}
+                                onFlip={flipIt}
+                                showHint={!hintSeen}
+                                swipeHint={track}
+                            />
+                        </SwipeCard>
+                    </AnimatePresence>
+                    {burst > 0 && <SparkleBurst key={burst} />}
+                </div>
+
+                {/* How it's going, under the card */}
+                {track &&
+                    <div className="quiz-tally" aria-live="polite">
+                        <span className="quiz-tally-right"><b>{correct}</b> got it</span>
+                        <span className="quiz-tally-wrong"><b>{incorrect}</b> still learning</span>
+                        {streak >= 3 &&
+                            <span className="quiz-streak" key={streak}>
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d={SPARKLE} /></svg>
+                                {streak} in a row
+                            </span>}
+                        <button
+                            type="button"
+                            className="quiz-undo"
+                            onClick={undo}
+                            disabled={answerTrack.length === 0}
+                            title="Undo (Backspace)">
+                            <i className="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+                            Undo
+                        </button>
+                    </div>}
+
+                <div className="quiz-actions">
+                    {track ? (isFlipped ?
+                        // Test mode, answer showing: say how it went.
+                        <>
+                            <button type="button" className="quiz-btn quiz-btn-wrong" onClick={() => answerClick('incorrect')}>
+                                <i className="bi bi-x-lg" aria-hidden="true"></i>
+                                Still learning
+                                <kbd aria-hidden="true">←</kbd>
+                            </button>
+                            <button type="button" className="quiz-btn quiz-btn-right" onClick={() => answerClick('correct')}>
+                                <i className="bi bi-check-lg" aria-hidden="true"></i>
+                                Got it
+                                <kbd aria-hidden="true">→</kbd>
+                            </button>
+                        </> :
+                        // Test mode: see the answer before you can mark it.
+                        <button type="button" className="quiz-btn quiz-btn-primary" onClick={flipIt}>
+                            Show answer
+                            <kbd aria-hidden="true">Space</kbd>
+                        </button>
+                    ) :
+                    <>
+                        <button
+                            type="button"
+                            className="quiz-btn quiz-btn-step"
+                            onClick={prevClick}
+                            disabled={currentCard === 0}
+                            aria-label="Previous card"
+                            title="Previous (←)">
+                            <i className="bi bi-arrow-left" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" className="quiz-btn quiz-btn-primary" onClick={flipIt}>
+                            {isFlipped ? "Show question" : "Show answer"}
+                            <kbd aria-hidden="true">Space</kbd>
+                        </button>
+                        <button
+                            type="button"
+                            className="quiz-btn quiz-btn-step"
+                            onClick={nextClick}
+                            aria-label={isLast ? "Finish" : "Next card"}
+                            title={isLast ? "Finish (→)" : "Next (→)"}>
+                            <i className={`bi ${isLast ? 'bi-flag' : 'bi-arrow-right'}`} aria-hidden="true"></i>
+                        </button>
+                    </>}
+                </div>
+                <button type="button" className="quiz-keys-link" onClick={() => setHelpOpen(true)}>
+                    <kbd aria-hidden="true">?</kbd> Keyboard shortcuts
+                </button>
+            </div>}
+
+            {helpOpen && <ShortcutsSheet test={track} onClose={() => setHelpOpen(false)} />}
+
+            <ConfirmDialog
+                open={blocker.state === 'blocked'}
+                title="Leave this test?"
+                body={`You've marked ${answerTrack.length} ${answerTrack.length === 1 ? "card" : "cards"}. Your score is only saved when you finish, so these marks will be lost.`}
+                cancelLabel="Keep studying"
+                confirmLabel="Leave anyway"
+                icon="bi-box-arrow-left"
+                onCancel={() => blocker.reset?.()}
+                onConfirm={() => blocker.proceed?.()}
+            />
+        </div>
+    )
+}
+
+// One segment per card: mint for got it, peach for still learning, cream for where you are.
+function Segments({total, current, marks}: {total: number, current: number, marks: boolean[] | null}) {
+    const done = marks ? marks.length : current + 1
+    const label = marks ? "Cards marked" : "Cards seen"
+    if (total > MAX_SEGMENTS) {
+        const right = marks ? marks.filter(Boolean).length : 0
+        return (
+            <div className="quiz-segments quiz-segments-bar" role="progressbar" aria-label={label}
+                aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+                {marks ? <>
+                    <span data-state="right" style={{width: `${right / total * 100}%`}}></span>
+                    <span data-state="wrong" style={{width: `${(marks.length - right) / total * 100}%`}}></span>
+                </> : <span data-state="seen" style={{width: `${done / total * 100}%`}}></span>}
+            </div>
+        )
+    }
+    return (
+        <div className="quiz-segments" role="progressbar" aria-label={label}
+            aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+            {Array.from({length: total}, (_, i) => {
+                const state = marks
+                    ? (i < marks.length ? (marks[i] ? 'right' : 'wrong') : i === current ? 'current' : 'todo')
+                    : (i < current ? 'seen' : i === current ? 'current' : 'todo')
+                return <span key={i} data-state={state}></span>
+            })}
+        </div>
+    )
+}
+
+// A small cover with two cards peeking out behind it, like the library's deck cards.
+function DeckPreview({color, title, count}: {color: string, title: string, count: number}) {
+    return (
+        <div className="quiz-deck-preview" style={{'--deck': color} as React.CSSProperties} aria-hidden="true">
+            <span className="quiz-deck-preview-back quiz-deck-preview-back-2"></span>
+            <span className="quiz-deck-preview-back quiz-deck-preview-back-1"></span>
+            <span className="quiz-deck-preview-front">
+                <span className="quiz-deck-preview-title">{title}</span>
+                <span className="quiz-deck-preview-count">{count} {count === 1 ? 'card' : 'cards'}</span>
+            </span>
+            <svg className="quiz-spark quiz-spark-a" viewBox="0 0 24 24"><path d={SPARKLE} /></svg>
+            <svg className="quiz-spark quiz-spark-b" viewBox="0 0 24 24"><path d={SPARKLE} /></svg>
+        </div>
+    )
+}
+
+function StartScreen({title, color, count, lastSession, stackId, onStart}: {
+    title: string
+    color: string
+    count: number
+    lastSession: LastSession
+    stackId: string | undefined
+    onStart: (test: boolean) => void
+}) {
+    const firstButton = useRef<HTMLButtonElement>(null)
+    useEffect(() => { firstButton.current?.focus() }, [])
+    const lastPercent = lastSession && lastSession.total > 0
+        ? Math.round(lastSession.correct / lastSession.total * 100) : null
+    return (
+        <section className="quiz-start" aria-labelledby="quiz-start-title">
+            <DeckPreview color={color} title={title} count={count} />
+            <h1 id="quiz-start-title">{title}</h1>
+            <p className="quiz-start-meta">
+                {lastSession && lastPercent != null
+                    ? <>Last time: <b>{lastSession.correct}/{lastSession.total}</b> ({lastPercent}%) · {timeAgo(lastSession.finished_at)}</>
+                    : <>First time studying this stack. Good luck!</>}
+            </p>
+            <div className="quiz-start-choices">
+                <button ref={firstButton} type="button" className="quiz-choice quiz-choice-main" onClick={() => onStart(true)}>
+                    <span className="quiz-choice-icon" aria-hidden="true"><i className="bi bi-patch-question"></i></span>
+                    <span className="quiz-choice-text">
+                        <b>Test yourself</b>
+                        <span>Mark each card and get a score</span>
+                    </span>
+                    <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                </button>
+                <button type="button" className="quiz-choice" onClick={() => onStart(false)}>
+                    <span className="quiz-choice-icon" aria-hidden="true"><i className="bi bi-eye"></i></span>
+                    <span className="quiz-choice-text">
+                        <b>Just review</b>
+                        <span>Flip through freely, no score</span>
+                    </span>
+                    <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                </button>
+            </div>
+            <p className="quiz-start-links">
+                <Link to={`/main/mystack/${stackId}`} className="quiz-text-link">
+                    <i className="bi bi-pencil" aria-hidden="true"></i> Edit cards first
+                </Link>
+                <span className="quiz-start-keys" aria-hidden="true"><kbd>T</kbd> test · <kbd>R</kbd> review</span>
+            </p>
+        </section>
+    )
+}
+
+// The card on top of the deck. Drag it sideways: right = got it, left = still
+// learning (or next / previous when just reviewing). Buttons and keys still work.
+function SwipeCard({children, custom, canSwipe, test, onSwipe}: {
+    children: React.ReactNode
+    custom: Motion
+    canSwipe: boolean
+    test: boolean
+    onSwipe: (direction: 'left' | 'right') => void
+}) {
+    const x = useMotionValue(0)
+    const rotate = useTransform(x, [-240, 240], [-10, 10])
+    const rightGlow = useTransform(x, [20, 130], [0, 1])
+    const wrongGlow = useTransform(x, [-130, -20], [1, 0])
+
+    function handleDragEnd(_: unknown, info: PanInfo) {
+        const far = Math.abs(info.offset.x) > 110 || Math.abs(info.velocity.x) > 650
+        if (far) onSwipe(info.offset.x > 0 ? 'right' : 'left')
+    }
+
+    return (
+        <motion.div
+            className="quiz-card"
+            custom={custom}
+            variants={cardVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={{x, rotate}}
+            drag={canSwipe ? 'x' : false}
+            dragConstraints={{left: 0, right: 0}}
+            dragElastic={0.85}
+            dragSnapToOrigin
+            onDragStart={() => { swipeGuard.active = true }}
+            onDragEnd={(event, info) => {
+                handleDragEnd(event, info)
+                setTimeout(() => { swipeGuard.active = false }, 0)
+            }}>
+            {children}
+            {test && <>
+                <motion.span className="quiz-swipe-tag quiz-swipe-right" style={{opacity: rightGlow}} aria-hidden="true">
+                    <i className="bi bi-check-lg"></i> Got it
+                </motion.span>
+                <motion.span className="quiz-swipe-tag quiz-swipe-wrong" style={{opacity: wrongGlow}} aria-hidden="true">
+                    <i className="bi bi-x-lg"></i> Still learning
+                </motion.span>
+            </>}
+        </motion.div>
+    )
+}
+
+// A drag ends with a click on the card; this stops that click from flipping it.
+const swipeGuard = {active: false}
+
+// Shorter text gets bigger type, so a one-line question fills the card and a
+// long answer still fits.
+function textSize(text: string, hasImage = false) {
+    const length = (text || '').length + (hasImage ? 80 : 0)
+    if (length <= 40) return 'quiz-text-xl'
+    if (length <= 110) return 'quiz-text-lg'
+    if (length <= 260) return 'quiz-text-md'
+    return 'quiz-text-sm'
+}
+
+// Both sides of a card. Long text scrolls inside the card instead of spilling out.
+function CardFaces({card, isFlipped, onFlip, showHint, swipeHint}: {
+    card: Card
+    isFlipped: boolean
+    onFlip: () => void
+    showHint: boolean
+    swipeHint: boolean
+}) {
+    const flip = () => { if (!swipeGuard.active) onFlip() }
+    return (
+        <motion.div
+            animate={{rotateY: isFlipped ? 180 : 0}}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+            className="relative w-full h-full transform-3d perspective-[1000px]">
+            <div
+                data-card-face
+                role="button"
+                tabIndex={isFlipped ? -1 : 0}
+                aria-label="Question. Press Space to show the answer."
+                aria-hidden={isFlipped}
+                onClick={flip}
+                className="quiz-face backface-hidden">
+                <span className="quiz-face-label">Question</span>
+                <div className={`quiz-face-body ${textSize(card.question, !!card.image)}`}>
+                    {card.image && <img src={card.image} alt="" />}
+                    <p>{card.question}</p>
+                </div>
+                {showHint &&
+                    <span className="quiz-face-hint" aria-hidden="true">
+                        <i className="bi bi-hand-index"></i>
+                        Tap the card to see the answer
+                    </span>}
+            </div>
+            <div
+                data-card-face
+                role="button"
+                tabIndex={isFlipped ? 0 : -1}
+                aria-label="Answer. Press Space to show the question."
+                aria-hidden={!isFlipped}
+                onClick={flip}
+                className="quiz-face quiz-face-answer backface-hidden rotate-y-180">
+                <div className="quiz-face-top">
+                    <span className="quiz-face-label">Answer</span>
+                    <p className="quiz-face-question">{card.question}</p>
+                </div>
+                <div className={`quiz-face-body ${textSize(card.answer)}`}>
+                    <p>{card.answer}</p>
+                </div>
+                {swipeHint &&
+                    <span className="quiz-face-swipe" aria-hidden="true">
+                        <i className="bi bi-arrow-left"></i> swipe <i className="bi bi-arrow-right"></i>
+                    </span>}
+            </div>
+        </motion.div>
+    )
+}
+
+// A few sparkles that pop out of the card on "Got it".
+function SparkleBurst() {
+    return (
+        <span className="quiz-burst" aria-hidden="true">
+            {Array.from({length: 6}, (_, i) => (
+                <svg key={i} viewBox="0 0 24 24" style={{'--i': i} as React.CSSProperties}><path d={SPARKLE} /></svg>
+            ))}
+        </span>
+    )
+}
+
+function ShortcutsSheet({test, onClose}: {test: boolean, onClose: () => void}) {
+    const ref = useRef<HTMLDialogElement>(null)
+    useEffect(() => {
+        const dialog = ref.current
+        if (dialog && !dialog.open) dialog.showModal()
+    }, [])
+    const rows: [string[], string][] = [
+        [['Space'], 'Flip the card'],
+        ...(test
+            ? [[['→'], 'Got it'], [['←'], 'Still learning'], [['Backspace'], 'Undo the last mark']] as [string[], string][]
+            : [[['←', '→'], 'Previous / next card']] as [string[], string][]),
+        [['?'], 'Show these shortcuts'],
+        [['Esc'], 'Leave the session'],
+    ]
+    return (
+        <dialog
+            ref={ref}
+            className="quiz-sheet"
+            aria-labelledby="quiz-sheet-title"
+            onCancel={(e) => { e.preventDefault(); onClose() }}
+            onClick={(e) => { if (e.target === ref.current) onClose() }}>
+            <h2 id="quiz-sheet-title">Keyboard shortcuts</h2>
+            <dl>
+                {rows.map(([keys, what]) => (
+                    <div key={what}>
+                        <dt>{keys.map(key => <kbd key={key}>{key}</kbd>)}</dt>
+                        <dd>{what}</dd>
+                    </div>
+                ))}
+            </dl>
+            <button type="button" className="quiz-sheet-close" onClick={onClose} autoFocus>Got it</button>
+        </dialog>
+    )
+}
+
+function ReviewDone({total, elapsed, onTest, onReview, onExit}: {
+    total: number
+    elapsed: number
+    onTest: () => void
+    onReview: () => void
+    onExit: () => void
+}){
+    return(
+        <section className="qr-hero" aria-labelledby="quiz-done-heading">
+            <div className="qr-hero-inner">
+                <span className="qr-badge" aria-hidden="true">
+                    <i className="bi bi-check2-all"></i>
+                    <svg className="quiz-spark qr-spark-a" viewBox="0 0 24 24"><path d={SPARKLE} /></svg>
+                    <svg className="quiz-spark qr-spark-b" viewBox="0 0 24 24"><path d={SPARKLE} /></svg>
+                </span>
+                <h1 id="quiz-done-heading">You've been through every card</h1>
+                <p className="qr-message">Nice work. Test yourself next to see what's stuck.</p>
+                <dl className="qr-stats">
+                    <div><dt>Cards reviewed</dt><dd>{total}</dd></div>
+                    <div><dt>Time</dt><dd>{formatDuration(elapsed)}</dd></div>
+                </dl>
+                <div className="qr-actions">
+                    <button type="button" className="quiz-cta" onClick={onTest}>
+                        Test yourself
+                        <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                    </button>
+                    <button type="button" className="qr-secondary" onClick={onReview}>
+                        <i className="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                        Review again
+                    </button>
+                    <button type="button" className="quiz-text-link" onClick={onExit}>Back to stacks</button>
                 </div>
             </div>
-            <div className='flex gap-[1rem] flex-wrap justify-evenly'>
-                {cardElements}
-            </div>
-        </div>
+            <div className="qr-wave" aria-hidden="true"></div>
+        </section>
     )
 }

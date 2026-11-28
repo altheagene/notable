@@ -1,9 +1,9 @@
 import type { Route } from "./+types/home";
 import notable_logo from '../images/notable_logo.png'
-import { Link, Outlet, useLocation, Form, redirect, type ActionFunctionArgs } from "react-router";
-import { useState, useEffect, useRef } from "react";
+import { Link, NavLink, Outlet, redirect, useLoaderData, useLocation, useNavigate, useSubmit } from "react-router";
+import { useEffect, useRef, useState } from "react";
 import {API_URL} from '../config.js'
-import {motion, AnimatePresence} from 'framer-motion'
+import { ConfirmDialog, Toast } from '../components/feedback'
 
 
 export function meta({}: Route.MetaArgs) {
@@ -18,42 +18,117 @@ export async function loader({request} : Route.LoaderArgs){
     const {getUserId} = await import('../sessions.server')
     const userId = await getUserId(request)
     if(!userId){
-        console.log('aaaa')
         return redirect('/')
     }
 
-//    const user_id = await fetch(`${API_URL}/isloggedin`)
-//                     .then(res => res.json())
-    
-//     if(!user_id){
-//         redirect('/main')
-//     }
+    // /main has no page of its own: the library is home.
+    const {pathname} = new URL(request.url)
+    if (pathname === '/main' || pathname === '/main/') {
+        return redirect('/main/mystack')
+    }
+
+    // Who's logged in, for the avatar in the nav. A failed lookup shouldn't take
+    // the whole app down, so fall back to a plain avatar.
+    const {backendFetch} = await import('../sessions.server')
+    try {
+        return {me: await backendFetch(request, '/me') as Me}
+    } catch (error) {
+        if (error instanceof Response && error.status >= 300 && error.status < 400) throw error
+        return {me: null}
+    }
+}
+
+export type Me = {first_name: string, last_name: string, username: string, avatar_color: string}
+
+export function initials(first: string, last: string, username = '') {
+    const letters = `${first.trim()[0] ?? ''}${last.trim()[0] ?? ''}`
+    return (letters || username.slice(0, 2) || '?').toUpperCase()
+}
+
+// The nav's /me lookup only needs to run again when the profile may have changed.
+export function shouldRevalidate({formAction, defaultShouldRevalidate, currentUrl, nextUrl}: {
+    formAction?: string, defaultShouldRevalidate: boolean, currentUrl: URL, nextUrl: URL
+}) {
+    if (formAction) return defaultShouldRevalidate
+    if (currentUrl.pathname === nextUrl.pathname && currentUrl.search === nextUrl.search) return defaultShouldRevalidate
+    return nextUrl.pathname.startsWith('/main/profile') || currentUrl.pathname.startsWith('/main/profile')
 }
 
 export async function action({request} : Route.ActionFunctionArgs){
     const {logout} = await import ('../sessions.server')
-    console.log('Hi')
     return logout(request)
 }
 
 export default function MainApp(){
+    const {me} = (useLoaderData() as {me: Me | null} | undefined) ?? {me: null}
 
     const [showNav, setShowNav] = useState(false)
     const [searchQuery, setSearchQuery] = useState("")
+    const [creating, setCreating] = useState(false)
+    const [createError, setCreateError] = useState<string | null>(null)
+    const [confirmLogout, setConfirmLogout] = useState(false)
+    const submit = useSubmit()
+    const navigate = useNavigate()
+    const pathname = useLocation().pathname
+    // Quizzes and their results are a focused screen with their own way out,
+    // so the app nav steps aside.
+    const focused = pathname.startsWith('/main/quiz')
+
+    // "New stack" works from any page: make a blank stack and open the editor.
+    async function createStack() {
+        if (creating) return
+        setCreating(true)
+        setCreateError(null)
+        setShowNav(false)
+        try {
+            const response = await fetch(`${API_URL}/createstack`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    stack_title: '', stack_description: '',
+                    bg_color: '#C5E4F8', border_color: '#5BA8DC'
+                })
+            })
+            if (!response.ok) throw new Error()
+            const {id} = await response.json()
+            navigate(`/main/mystack/${id}`)
+        } catch {
+            setCreateError("We couldn't create a new stack. Check your connection and try again.")
+        } finally {
+            setCreating(false)
+        }
+    }
+
+    const navClass = ({isActive}: {isActive: boolean}) =>
+        `library-nav-link${isActive ? ' library-nav-link-active' : ''}`
 
     return(
         <div className="library-shell">
-            {showNav &&
+            {showNav && !focused &&
             <>
                 <div className="library-drawer">
                     <button type="button" className="library-drawer-close" onClick={() => setShowNav(false)} aria-label="Close menu">
                         <i className="bi bi-x-lg"></i>
                     </button>
-                    <Link to="mystack" onClick={() => setShowNav(false)}>My Flashcards</Link>
-                    <Link to="mystack" onClick={() => setShowNav(false)}>Create Stack</Link>
+                    {me &&
+                    <div className="library-drawer-me">
+                        <Avatar me={me} />
+                        <span>
+                            <strong>{me.first_name || me.username}</strong>
+                            <small>@{me.username}</small>
+                        </span>
+                    </div>}
+                    <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
+                    <button type="button" onClick={createStack} disabled={creating}>New stack</button>
+                    <NavLink to="profile" onClick={() => setShowNav(false)}>Profile &amp; settings</NavLink>
+                    <button type="button" className="library-drawer-logout"
+                            onClick={() => { setShowNav(false); setConfirmLogout(true) }}>
+                        <i className="bi bi-box-arrow-right" aria-hidden="true"></i>Log out
+                    </button>
                 </div>
                 <div className="library-drawer-mask" onClick={() => setShowNav(false)}></div>
             </>}
+            {!focused &&
             <nav className="library-nav">
                 <div className="library-nav-brand">
                     <button
@@ -79,16 +154,122 @@ export default function MainApp(){
                     />
                 </label>
                 <div className="library-nav-links">
-                    <Link to="mystack" className="library-nav-link">My Flashcards</Link>
-                    <Link to="mystack" className="library-nav-link">Create Stack</Link>
-                    <Form name="logout" method="POST">
-                        <button type="submit" className="library-nav-link library-nav-link-ghost">Logout</button>
-                    </Form>
+                    <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
+                    <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
+                        <i className="bi bi-plus-lg" aria-hidden="true"></i>
+                        New stack
+                    </button>
+                    <ProfileMenu me={me} onLogout={() => setConfirmLogout(true)} />
                 </div>
-            </nav>
-            <div className="library-outlet">
+            </nav>}
+            <div className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
                 <Outlet context={{searchQuery}} />
             </div>
+            <ConfirmDialog
+                open={confirmLogout}
+                danger
+                icon="bi-box-arrow-right"
+                title="Log out of Notable?"
+                body="You'll need your username or email and password to log back in."
+                confirmLabel="Log out"
+                cancelLabel="Stay logged in"
+                onCancel={() => setConfirmLogout(false)}
+                onConfirm={() => {
+                    setConfirmLogout(false)
+                    submit(null, {method: 'post', action: '/main'})
+                }}
+            />
+            {createError &&
+                <Toast
+                    message={createError}
+                    actionLabel="Try again"
+                    onAction={createStack}
+                    onClose={() => setCreateError(null)}
+                />}
+        </div>
+    )
+}
+export function Avatar({me, size = 'sm'}: {me: Me | null, size?: 'sm' | 'lg' | 'xl'}) {
+    return (
+        <span
+            className={`nav-avatar nav-avatar-${size}`}
+            style={{background: me?.avatar_color || '#FFE9A8'}}
+            aria-hidden="true"
+        >
+            {me ? initials(me.first_name, me.last_name, me.username) : <i className="bi bi-person-fill"></i>}
+        </span>
+    )
+}
+
+/** The avatar button in the nav and its small menu: who you are, profile, log out. */
+function ProfileMenu({me, onLogout}: {me: Me | null, onLogout: () => void}) {
+    const [open, setOpen] = useState(false)
+    const buttonRef = useRef<HTMLButtonElement>(null)
+    const menuRef = useRef<HTMLDivElement>(null)
+    const pathname = useLocation().pathname
+    const onProfile = pathname.startsWith('/main/profile')
+
+    useEffect(() => { setOpen(false) }, [pathname])
+    useEffect(() => {
+        if (!open) return
+        menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setOpen(false)
+                buttonRef.current?.focus()
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+                if (!items.length) return
+                event.preventDefault()
+                const at = items.indexOf(document.activeElement as HTMLElement)
+                const next = event.key === 'ArrowDown' ? (at + 1) % items.length : (at - 1 + items.length) % items.length
+                items[next].focus()
+            }
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+    }, [open])
+
+    return (
+        <div className="nav-profile">
+            <button
+                ref={buttonRef}
+                type="button"
+                className={`nav-profile-button${onProfile ? ' nav-profile-button-active' : ''}`}
+                aria-label="Your profile and settings"
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={() => setOpen(prev => !prev)}
+            >
+                <Avatar me={me} />
+                <i className="bi bi-chevron-down nav-profile-caret" aria-hidden="true"></i>
+            </button>
+            {open && <>
+                <div className="nav-profile-mask" onClick={() => setOpen(false)}></div>
+                <div ref={menuRef} className="nav-profile-menu" role="menu" aria-label="Account">
+                    {me &&
+                    <div className="nav-profile-who">
+                        <Avatar me={me} size="lg" />
+                        <span>
+                            <strong>{[me.first_name, me.last_name].filter(Boolean).join(' ') || me.username}</strong>
+                            <small>@{me.username}</small>
+                        </span>
+                    </div>}
+                    <Link to="profile" role="menuitem" className="nav-profile-item">
+                        <i className="bi bi-person" aria-hidden="true"></i>Profile &amp; settings
+                    </Link>
+                    <Link to="mystack" role="menuitem" className="nav-profile-item">
+                        <i className="bi bi-collection" aria-hidden="true"></i>My stacks
+                    </Link>
+                    <div className="nav-profile-logout">
+                        <button type="button" role="menuitem" className="nav-profile-item nav-profile-item-danger"
+                                onClick={() => { setOpen(false); onLogout() }}>
+                            <i className="bi bi-box-arrow-right" aria-hidden="true"></i>Log out
+                        </button>
+                    </div>
+                </div>
+            </>}
         </div>
     )
 }

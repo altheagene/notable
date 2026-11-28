@@ -1,99 +1,188 @@
-import { useLoaderData } from 'react-router';
+import { redirect, useLoaderData, useNavigate } from 'react-router';
 import type {Route} from './+types/home'
 import { Link } from 'react-router';
+import { QuizBar, Sparkle, formatDuration } from '../components/quizChrome'
 
-type Results = {
-    cards: object[],
-    tracked: boolean,
-    answerTrack: boolean[],
-    title : string,
-    stackId: number
-
+type ResultCard = {
+    card_id: number
+    question: string
+    answer: string
 }
 
 type ResultData = {
-    cards : object[],
+    cards: ResultCard[]
     answerTrack: boolean[]
-    title : string,
+    title: string
     stackId: number
-
+    seconds: number | null
+    subset: boolean
+    previous: number | null
+    color: string
 }
 
 export async function loader({request} : Route.LoaderArgs){
-    const  {getUserId, getSession} = await import('../sessions.server')
-    const session = await getSession(request.headers.get('Cookie'))
+    const {backendFetch} = await import('../sessions.server')
+    const url = new URL(request.url)
+    const stackId = url.searchParams.get('stack')
+    const answers = url.searchParams.get('answers') ?? ''
+    const time = url.searchParams.get('time')
+    const only = url.searchParams.get('cards')
+    const prev = url.searchParams.get('prev')
 
-    const results = session.get('results')
-    return results;
+    // ?stack=<id>&answers=<one 1/0 per card, in quiz order>&time=<seconds>
+    // [&cards=<ids> when only some cards were studied]
+    if (!stackId || !/^\d+$/.test(stackId) || !/^[01]+$/.test(answers)) {
+        throw redirect('/main/mystack')
+    }
+
+    const stack = await backendFetch(request, '/studystack', {stack_id: stackId})
+    let studied: ResultCard[] = stack.cards
+    let subset = false
+    if (only && /^\d+(,\d+)*$/.test(only)) {
+        const wanted = new Set(only.split(',').map(Number))
+        studied = studied.filter(card => wanted.has(card.card_id))
+        subset = true
+    }
+    const cards = studied
+        .slice(0, answers.length)
+        .map(card => ({card_id: card.card_id, question: card.question, answer: card.answer}))
+
+    return {
+        cards,
+        answerTrack: [...answers].slice(0, cards.length).map(answer => answer === '1'),
+        title: stack.stack_details.stack_title,
+        stackId: Number(stackId),
+        seconds: time && /^\d{1,6}$/.test(time) ? Number(time) : null,
+        subset,
+        previous: prev && /^\d{1,3}$/.test(prev) && Number(prev) <= 100 ? Number(prev) : null,
+        color: stack.stack_details.bg_color || '#E4DCF7'
+    }
 }
 
+
 export default function ResultsPage(){
-    const results = useLoaderData<Results>()
-    const cards = results.cards;
-    const tracked = results.tracked;
-    const answerTrack = results.answerTrack;
-    const title = results.title
-    const stackId = results.stackId
-
-
+    const results = useLoaderData<ResultData>()
+    const navigate = useNavigate()
     return(
-        <div className='bg-[#f4f4f4] min-h-screen'>
-            <TrackedResult cards={cards} answerTrack={answerTrack} title={title} stackId={stackId}/>
+        <div className="quiz-page qr-page" style={{'--deck': results.color} as React.CSSProperties}>
+            <QuizBar title={results.title || "Untitled stack"} onClose={() => navigate('/main/mystack')} />
+            <TrackedResult {...results} />
         </div>
-        
     )
 }
 
-function TrackedResult({cards, answerTrack, title, stackId} : ResultData){
-    const correct = answerTrack.filter(ans => ans).length
-    const incorrect = answerTrack.length - correct;
+// The score as a ring: mint for right, the rest left dim.
+function ScoreRing({percent}: {percent: number}) {
+    const radius = 52
+    const circumference = 2 * Math.PI * radius
+    return (
+        <div className="qr-ring">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+                <circle className="qr-ring-track" cx="60" cy="60" r={radius} />
+                <circle
+                    className="qr-ring-fill"
+                    cx="60" cy="60" r={radius}
+                    strokeDasharray={circumference}
+                    style={{'--ring-to': circumference * (1 - percent / 100), '--ring-from': circumference} as React.CSSProperties}
+                />
+            </svg>
+            <p><b>{percent}</b><span>%</span></p>
+            <Sparkle className="quiz-spark qr-spark-a" />
+            <Sparkle className="quiz-spark qr-spark-b" />
+            <Sparkle className="quiz-spark qr-spark-c" />
+        </div>
+    )
+}
 
-    const cardElements = cards.map((card, index) => {
-        return(
-            <div className='w-full max-w-[330px] h-[300px] border border-[#822B8D] rounded-[15px] overflow-hidden bg-white'>
-                <div 
-                    className='h-[20px]'
-                    style={{backgroundColor: answerTrack[index] ? '#6BAB52' : '#D65555'}}></div>
-                <div className='p-[1rem] h-[280px] flex flex-col justify-between'>
-                    <p className='mt-[1rem]'>{card.question}</p>
-                    <div className=' 
-                        bg-[#F5F5F5] h-[100px]
-                        border-2 border-[#D9D9D9] 
-                        p-[0.8rem] rounded-[10px]
-                        text-sm'>
-                        <p className='mb-[0.5rem]'>Answer :</p>
-                        <p>{card.answer}</p>
-                    </div>
-                </div>
-            </div>
-        )
-    })
+// A missed card as a small flashcard: question on top, answer underneath.
+function MiniCard({card, right}: {card: ResultCard, right: boolean}) {
+    return (
+        <li className="qr-mini" data-right={right || undefined}>
+            <span className="qr-mini-tag">
+                <i className={`bi ${right ? 'bi-check-lg' : 'bi-x-lg'}`} aria-hidden="true"></i>
+                {right ? 'Got it' : 'Still learning'}
+            </span>
+            <p className="qr-mini-q">{card.question}</p>
+            <p className="qr-mini-a"><span>Answer</span>{card.answer}</p>
+        </li>
+    )
+}
+
+function TrackedResult({cards, answerTrack, stackId, seconds, subset, previous} : ResultData){
+    const correct = answerTrack.filter(ans => ans).length
+    const percent = cards.length ? Math.round((correct / cards.length) * 100) : 0
+    const missed = cards.filter((_, index) => !answerTrack[index])
+    const gotRight = cards.filter((_, index) => answerTrack[index])
+    const heading = percent === 100 ? "Perfect score!"
+        : percent >= 80 ? "Great work!"
+        : percent >= 50 ? "Getting there"
+        : "Good start"
+    const message = missed.length === 0
+        ? "Every card, right. Come back in a few days to keep it fresh."
+        : `${missed.length} ${missed.length === 1 ? "card needs" : "cards need"} another look. They're below.`
+    const change = previous == null ? null : percent - previous
+    const missedLink = `/main/quiz/${stackId}?cards=${missed.map(card => card.card_id).join(',')}`
 
     return(
-        <div className='flex flex-col items-center p-[2rem] gap-[2rem]'>
-            <div className='
-                bg-white
-                max-w-[700px] w-full min-h-[230px] 
-                border-2 border-[#C594CC]
-                p-[1.5rem] sm:pt-[2rem] sm:pl-[3rem] rounded-[30px] my-shadow
-                relative flex flex-col gap-[1.5rem]'>
-                <p className='text-2xl font-bold text-[#272626]'>{title}</p>
-                <div>
-                    <div>
-                        <p className='text-sm'>Total Score</p>
-                        <p className='text-xl'><span className='font-semibold text-2xl'>{correct} </span>out of {cards.length}</p>
+        <>
+            <section className="qr-hero" aria-labelledby="results-heading">
+                <div className="qr-hero-inner">
+                    <ScoreRing percent={percent} />
+                    <h1 id="results-heading">{heading}</h1>
+                    <p className="qr-message">{subset ? "Missed cards only. " : ""}{message}</p>
+                    <dl className="qr-stats">
+                        <div><dt>Right</dt><dd>{correct}<span>/{cards.length}</span></dd></div>
+                        {seconds != null && <div><dt>Time</dt><dd>{formatDuration(seconds * 1000)}</dd></div>}
+                        {change != null &&
+                            <div>
+                                <dt>Last time</dt>
+                                <dd className="qr-change" data-trend={change > 0 ? 'up' : change < 0 ? 'down' : 'same'}>
+                                    {change > 0 ? <><i className="bi bi-arrow-up-short" aria-hidden="true"></i>Up from {previous}%</>
+                                        : change < 0 ? <>Was {previous}%</>
+                                        : <>Same as last time</>}
+                                </dd>
+                            </div>}
+                    </dl>
+                    <div className="qr-actions">
+                        {missed.length > 0
+                            ? <Link className="quiz-cta" to={missedLink}>
+                                Study the {missed.length} missed {missed.length === 1 ? "card" : "cards"}
+                                <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                              </Link>
+                            : <Link className="quiz-cta" to={`/main/quiz/${stackId}?start=test`}>
+                                Test again
+                                <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                              </Link>}
+                        {missed.length > 0 &&
+                            <Link className="qr-secondary" to={`/main/quiz/${stackId}?start=test`}>
+                                <i className="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                                {subset ? "Study all cards" : "Retake all"}
+                            </Link>}
+                        <Link className="quiz-text-link" to="/main/mystack">Back to stacks</Link>
                     </div>
                 </div>
-                <Link 
-                    className=' flex justify-center items-center h-[35px] w-[120px] bg-[#C594CC] font-medium rounded-[10px] my-shadow sm:absolute sm:bottom-[2rem] sm:right-[2rem]'
-                    to={`/main/quiz/${stackId}`}
-                    >
-                        <i className='bi bi-arrow-clockwise'></i>Retake</Link>
-            </div>
+                <div className="qr-wave" aria-hidden="true"></div>
+            </section>
 
-            <div className='flex flex-wrap gap-[1.7rem] justify-center'>
-                {cardElements}
+            <div className="qr-body">
+                {missed.length > 0 &&
+                    <section aria-labelledby="missed-heading">
+                        <h2 id="missed-heading">Still learning <span>{missed.length}</span></h2>
+                        <ul className="qr-minis">
+                            {missed.map(card => <MiniCard key={card.card_id} card={card} right={false} />)}
+                        </ul>
+                    </section>}
+                {gotRight.length > 0 &&
+                    <details className="qr-right" open={missed.length === 0}>
+                        <summary>
+                            <span>Got it <span>{gotRight.length}</span></span>
+                            <i className="bi bi-chevron-down" aria-hidden="true"></i>
+                        </summary>
+                        <ul className="qr-minis">
+                            {gotRight.map(card => <MiniCard key={card.card_id} card={card} right={true} />)}
+                        </ul>
+                    </details>}
             </div>
-        </div>
+        </>
     )
 }
