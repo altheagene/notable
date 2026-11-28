@@ -6346,3 +6346,132 @@ button.library-tile {
   .ng-spinner { animation-duration: 2.4s; }
   .ng-draft { transition: none; }
 }
+
+/* ---------- first-run walkthrough ---------- */
+.lib-start-eyebrow {
+  margin: 0 0 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #6a5aa6;
+}
+.lib-tips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem;
+  max-width: 50rem;
+  margin: 1.6rem auto 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: tip;
+  text-align: left;
+}
+.lib-tip {
+  counter-increment: tip;
+  position: relative;
+  display: flex;
+  gap: 0.8rem;
+  align-items: flex-start;
+  padding: 1rem 1rem 1.05rem;
+  border-radius: 1.25rem;
+  background: var(--tone);
+}
+.lib-tip::after {
+  content: counter(tip);
+  position: absolute;
+  top: 0.7rem;
+  right: 0.9rem;
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--tone-ink);
+  opacity: 0.35;
+}
+.lib-tip-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 0.8rem;
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--tone-ink);
+  font-size: 1.1rem;
+}
+.lib-tip h3 { margin: 0.1rem 0 0.2rem; font-size: 1rem; letter-spacing: -0.01em; }
+.lib-tip p { margin: 0; font-size: 0.88rem; color: #3f3958; line-height: 1.45; padding-right: 1rem; }
+
+.lib-sample {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1.4rem;
+  max-width: 50rem;
+  margin: 1.4rem auto 0;
+  padding: 1.25rem 1.4rem;
+  border: 2px solid var(--lb-ink);
+  border-radius: 1.5rem;
+  background: var(--lb-cream);
+  box-shadow: 5px 6px 0 var(--lb-ink);
+  text-align: left;
+}
+.lib-sample-deck { position: relative; width: 4.4rem; height: 4.6rem; }
+.lib-sample-deck span {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--lb-ink);
+  border-radius: 0.9rem;
+  background: #fff;
+}
+.lib-sample-deck span:nth-child(1) { transform: rotate(-10deg) translate(-4px, 2px); background: var(--lb-lilac); }
+.lib-sample-deck span:nth-child(2) { transform: rotate(6deg) translate(3px, 0); background: #c8f0e4; }
+.lib-sample-deck span:nth-child(3) { display: grid; place-items: center; background: var(--lb-lemon); font-size: 1.5rem; }
+.lib-sample-label {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #6a5aa6;
+}
+.lib-sample h3 { margin: 0.15rem 0 0.25rem; font-size: 1.2rem; letter-spacing: -0.02em; }
+.lib-sample h3 span { font-weight: 600; font-size: 0.95rem; color: var(--lb-muted); white-space: nowrap; }
+.lib-sample h3 span::before { content: "· "; }
+.lib-sample-text > p:not(.lib-sample-label) { margin: 0; font-size: 0.9rem; color: #4a4466; }
+.lib-sample-text .lib-sample-error { margin-top: 0.5rem; color: #951b26; font-weight: 600; display: flex; gap: 0.4rem; }
+.lib-sample-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 3rem;
+  padding: 0 1.3rem;
+  border: 2px solid var(--lb-ink);
+  border-radius: 999px;
+  background: var(--lb-ink);
+  color: var(--lb-cream);
+  font: inherit;
+  font-weight: 800;
+  white-space: nowrap;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.lib-sample-go i { color: var(--lb-lemon); }
+.lib-sample-go:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--lb-lemon), 3px 3px 0 2px var(--lb-ink); }
+.lib-sample-go:focus-visible { outline: 3px solid #8f7fc0; outline-offset: 3px; }
+.lib-sample-go:disabled { opacity: 0.7; cursor: progress; }
+
+.lib-start-or { margin: 2.2rem 0 1rem; font-size: 1rem; color: var(--lb-muted); font-weight: 700; }
+.lib-start-foot { margin: 1.4rem 0 0; color: var(--lb-muted); font-size: 0.92rem; }
+
+@media (max-width: 760px) {
+  .lib-tips { grid-template-columns: minmax(0, 1fr); }
+  .lib-sample { grid-template-columns: auto minmax(0, 1fr); gap: 1rem 1.1rem; padding: 1.1rem; box-shadow: 4px 5px 0 var(--lb-ink); }
+  .lib-sample-deck { width: 3.4rem; height: 3.6rem; }
+  .lib-sample h3 span { display: block; }
+  .lib-sample h3 span::before { content: none; }
+  .lib-sample-go { grid-column: 1 / -1; justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-sample-go { transition: none; }
+}

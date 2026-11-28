@@ -79,6 +79,28 @@ const STARTERS = [
     {topic: 'World capitals', icon: 'bi-globe-americas', tone: 'sky'},
 ]
 
+// A ready-made stack a brand-new account can study straight away (no AI wait).
+const SAMPLE_STACK = {
+    title: 'How memory works',
+    description: 'A quick tour of the study tricks Notable is built on.',
+    cards: [
+        {question: 'What is the forgetting curve?', answer: 'How fast we forget new information when we don’t review it. Most is lost in the first day or two.'},
+        {question: 'Who first measured the forgetting curve?', answer: 'Hermann Ebbinghaus, in the 1880s.'},
+        {question: 'What is spaced repetition?', answer: 'Reviewing material at growing intervals, just before you would forget it.'},
+        {question: 'What is active recall?', answer: 'Pulling the answer out of your memory instead of rereading it.'},
+        {question: 'Why test yourself instead of rereading?', answer: 'Retrieving an answer strengthens the memory more than reading it again (the testing effect).'},
+        {question: 'What is interleaving?', answer: 'Mixing different topics or problem types in one study session.'},
+        {question: 'Does cramming work for long-term memory?', answer: 'Not well. The same hours spread over several days are remembered much longer.'},
+        {question: 'How does sleep help you learn?', answer: 'Sleep helps the brain consolidate what you learned that day into long-term memory.'},
+    ],
+}
+
+const FIRST_RUN_TIPS = [
+    {icon: 'bi-stars', tone: 'lemon', title: 'Make a stack', text: 'Type a topic above, use your own notes, or start blank.'},
+    {icon: 'bi-hand-index-thumb', tone: 'mint', title: 'Study it', text: 'Flip each card and mark whether you knew it.'},
+    {icon: 'bi-arrow-repeat', tone: 'sky', title: 'Review the misses', text: 'Cards you miss come back the next day, so they stick.'},
+]
+
 const SORT_KEY = 'notable.library.sort'
 const STACK_DRAG_TYPE = 'application/x-notable-stack'
 
@@ -141,6 +163,7 @@ export default function MyFlashcards(){
     const [loadError, setLoadError] = useState(false)
     const [dialog, setDialog] = useState<Dialog | null>(null)
     const [notesOpen, setNotesOpen] = useState(false)
+    const [sample, setSample] = useState<'idle' | 'working' | 'failed'>('idle')
     const aiPromptRef = useRef<HTMLInputElement>(null)
     const [isGenerating, setIsGenerating] = useState<boolean>(false)
     const [generateError, setGenerateError] = useState<string | null>(null)
@@ -275,7 +298,7 @@ export default function MyFlashcards(){
     }
 
     // New stack (in the open folder, if any) holding these cards, then open it.
-    async function createWithCards(title: string, description: string, cards: DraftCard[]) {
+    async function createWithCards(title: string, description: string, cards: DraftCard[], open: 'edit' | 'study' = 'edit') {
         const created = await post('/createstack', {
             stack_title: title,
             stack_description: description,
@@ -284,7 +307,16 @@ export default function MyFlashcards(){
             folder_id: openFolder?.folder_id ?? null
         })
         await post('/add_multiple_cards', {stack_id: created.id, cards: cards})
-        navigate(`/main/mystack/${created.id}`)
+        navigate(open === 'study' ? `/main/quiz/${created.id}` : `/main/mystack/${created.id}`)
+    }
+
+    async function studySample() {
+        setSample('working')
+        try {
+            await createWithCards(SAMPLE_STACK.title, SAMPLE_STACK.description, SAMPLE_STACK.cards, 'study')
+        } catch {
+            setSample('failed')
+        }
     }
 
     async function generateAIStack(event?: FormEvent<HTMLFormElement>, topic?: string){
@@ -596,11 +628,43 @@ export default function MyFlashcards(){
                 {isNewLibrary &&
                     <section className="lib-panel lib-start" aria-labelledby="lib-start-heading">
                         <Sparkle className="lib-sparkle-d" />
-                        <h2 id="lib-start-heading">Make your first stack</h2>
-                        <p>
-                            Pick a topic and we'll write the cards. You can edit every one.{" "}
-                            <button type="button" className="lib-start-notes" onClick={() => setNotesOpen(true)}>Or use your own notes</button>
-                        </p>
+                        <p className="lib-start-eyebrow">Welcome to Notable</p>
+                        <h2 id="lib-start-heading">Your first study session takes a minute</h2>
+
+                        <ol className="lib-tips">
+                            {FIRST_RUN_TIPS.map((tip, index) => (
+                                <li key={tip.title} className={`lib-tip lib-tone-${tip.tone}`}>
+                                    <span className="lib-tip-icon" aria-hidden="true"><i className={`bi ${tip.icon}`}></i></span>
+                                    <div>
+                                        <h3><span className="sr-only">Step {index + 1}: </span>{tip.title}</h3>
+                                        <p>{tip.text}</p>
+                                    </div>
+                                </li>
+                            ))}
+                        </ol>
+
+                        <div className="lib-sample">
+                            <div className="lib-sample-deck" aria-hidden="true">
+                                <span></span><span></span>
+                                <span><i className="bi bi-lightbulb"></i></span>
+                            </div>
+                            <div className="lib-sample-text">
+                                <p className="lib-sample-label">Try a sample stack</p>
+                                <h3>{SAMPLE_STACK.title} <span>{SAMPLE_STACK.cards.length} cards</span></h3>
+                                <p>{SAMPLE_STACK.description} It’s yours to keep, edit or delete.</p>
+                                {sample === 'failed' &&
+                                    <p className="lib-sample-error" role="alert">
+                                        <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                                        We couldn’t set up the sample. Try again.
+                                    </p>}
+                            </div>
+                            <button type="button" className="lib-sample-go" onClick={studySample} disabled={sample === 'working'}>
+                                {sample === 'working' ? 'Setting it up…' : 'Study the sample'}
+                                <i className="bi bi-arrow-right" aria-hidden="true"></i>
+                            </button>
+                        </div>
+
+                        <h3 className="lib-start-or">Or make one on a topic</h3>
                         <div className="lib-starters">
                             {STARTERS.map(starter => (
                                 <button
@@ -615,6 +679,10 @@ export default function MyFlashcards(){
                                 </button>
                             ))}
                         </div>
+                        <p className="lib-start-foot">
+                            Have notes already?{" "}
+                            <button type="button" className="lib-start-notes" onClick={() => setNotesOpen(true)}>Make cards from your notes</button>
+                        </p>
                     </section>}
 
                 {!isNewLibrary &&
