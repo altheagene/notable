@@ -49,7 +49,11 @@ export default function MainApp(){
     const navigate = useNavigate()
     // The library has its own "start a blank stack" next to the generator, so the
     // nav button only shows on the other pages.
-    const onLibrary = useLocation().pathname.replace(/\/$/, '') === '/main/mystack'
+    const pathname = useLocation().pathname
+    const onLibrary = pathname.replace(/\/$/, '') === '/main/mystack'
+    // Quizzes and their results are a focused screen with their own way out,
+    // so the app nav steps aside.
+    const focused = pathname.startsWith('/main/quiz')
 
     // "New stack" works from any page: make a blank stack and open the editor.
     async function createStack() {
@@ -81,7 +85,7 @@ export default function MainApp(){
 
     return(
         <div className="library-shell">
-            {showNav &&
+            {showNav && !focused &&
             <>
                 <div className="library-drawer">
                     <button type="button" className="library-drawer-close" onClick={() => setShowNav(false)} aria-label="Close menu">
@@ -95,6 +99,7 @@ export default function MainApp(){
                 </div>
                 <div className="library-drawer-mask" onClick={() => setShowNav(false)}></div>
             </>}
+            {!focused &&
             <nav className="library-nav">
                 <div className="library-nav-brand">
                     <button
@@ -130,8 +135,8 @@ export default function MainApp(){
                         <button type="submit" className="library-nav-link library-nav-link-ghost">Log out</button>
                     </Form>
                 </div>
-            </nav>
-            <div className="library-outlet">
+            </nav>}
+            <div className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
                 <Outlet context={{searchQuery}} />
             </div>
             {createError &&

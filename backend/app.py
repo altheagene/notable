@@ -1346,7 +1346,7 @@ def study_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
     stack_id = required(data, 'stack_id')
 
     stack_details = fetch_one(
-        'SELECT stack_title, stack_description FROM card_stack WHERE stack_id = %s AND user_id = %s',
+        'SELECT stack_title, stack_description, bg_color FROM card_stack WHERE stack_id = %s AND user_id = %s',
         (stack_id, user_id)
     )
     if not stack_details:
@@ -1354,7 +1354,23 @@ def study_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
 
     cards = fetch_all(f'SELECT * FROM card_stack_questions WHERE stack_id = %s {CARD_ORDER}', (stack_id,))
 
-    return {'stack_details': stack_details, 'cards': cards}
+    # The previous finished test, for the start screen and "up from last time".
+    last = fetch_one(
+        '''
+        SELECT correct, total,
+               TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', finished_at) AS finished_at
+        FROM study_sessions WHERE stack_id = %s AND user_id = %s
+        ORDER BY session_id DESC LIMIT 1
+        ''',
+        (stack_id, user_id)
+    )
+    last_session = {
+        'correct': last['correct'],
+        'total': last['total'],
+        'finished_at': int(last['finished_at'])
+    } if last else None
+
+    return {'stack_details': stack_details, 'cards': cards, 'last_session': last_session}
 
 
 # ========================= SCHEMA UPDATES ============================
