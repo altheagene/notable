@@ -5853,3 +5853,25 @@ button.library-tile {
   .nav-profile-menu, .pf-savebar-dirty, .pf-dialog[open] { animation: none; }
   .pf-btn, .pf-swatch, .nav-profile-caret { transition: none; }
 }
+
+/* ---------- Log out: always red, confirmed first ---------- */
+.nav-profile-item-danger,
+.nav-profile-item-danger i { color: #b4232f; }
+.nav-profile-item-danger:hover,
+.nav-profile-item-danger:focus-visible { background: #fdecee; color: #951b26; }
+.nav-profile-item-danger:hover i,
+.nav-profile-item-danger:focus-visible i { color: #951b26; }
+.nav-profile-item-danger:focus-visible { box-shadow: inset 0 0 0 2px #b4232f; }
+
+.library-drawer button.library-drawer-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: #b4232f;
+}
+.library-drawer button.library-drawer-logout:hover { color: #951b26; }
+
+.confirm-dialog-danger .confirm-icon { background: #ffd4c8; color: #b4232f; }
+.confirm-dialog-danger .confirm-primary { background: #b4232f; color: #fff; }
+.confirm-dialog-danger .confirm-primary:hover { background: #951b26; }
+.confirm-dialog-danger .confirm-actions .confirm-primary:focus-visible { outline-color: #b4232f; }

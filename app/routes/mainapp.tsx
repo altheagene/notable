@@ -1,9 +1,9 @@
 import type { Route } from "./+types/home";
 import notable_logo from '../images/notable_logo.png'
-import { Link, NavLink, Outlet, Form, redirect, useLoaderData, useLocation, useNavigate } from "react-router";
+import { Link, NavLink, Outlet, redirect, useLoaderData, useLocation, useNavigate, useSubmit } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import {API_URL} from '../config.js'
-import { Toast } from '../components/feedback'
+import { ConfirmDialog, Toast } from '../components/feedback'
 
 
 export function meta({}: Route.MetaArgs) {
@@ -66,11 +66,10 @@ export default function MainApp(){
     const [searchQuery, setSearchQuery] = useState("")
     const [creating, setCreating] = useState(false)
     const [createError, setCreateError] = useState<string | null>(null)
+    const [confirmLogout, setConfirmLogout] = useState(false)
+    const submit = useSubmit()
     const navigate = useNavigate()
-    // The library has its own "start a blank stack" next to the generator, so the
-    // nav button only shows on the other pages.
     const pathname = useLocation().pathname
-    const onLibrary = pathname.replace(/\/$/, '') === '/main/mystack'
     // Quizzes and their results are a focused screen with their own way out,
     // so the app nav steps aside.
     const focused = pathname.startsWith('/main/quiz')
@@ -122,9 +121,10 @@ export default function MainApp(){
                     <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
                     <button type="button" onClick={createStack} disabled={creating}>New stack</button>
                     <NavLink to="profile" onClick={() => setShowNav(false)}>Profile &amp; settings</NavLink>
-                    <Form method="POST">
-                        <button type="submit">Log out</button>
-                    </Form>
+                    <button type="button" className="library-drawer-logout"
+                            onClick={() => { setShowNav(false); setConfirmLogout(true) }}>
+                        <i className="bi bi-box-arrow-right" aria-hidden="true"></i>Log out
+                    </button>
                 </div>
                 <div className="library-drawer-mask" onClick={() => setShowNav(false)}></div>
             </>}
@@ -155,17 +155,30 @@ export default function MainApp(){
                 </label>
                 <div className="library-nav-links">
                     <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
-                    {!onLibrary &&
-                        <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
-                            <i className="bi bi-plus-lg" aria-hidden="true"></i>
-                            New stack
-                        </button>}
-                    <ProfileMenu me={me} />
+                    <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
+                        <i className="bi bi-plus-lg" aria-hidden="true"></i>
+                        New stack
+                    </button>
+                    <ProfileMenu me={me} onLogout={() => setConfirmLogout(true)} />
                 </div>
             </nav>}
             <div className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
                 <Outlet context={{searchQuery}} />
             </div>
+            <ConfirmDialog
+                open={confirmLogout}
+                danger
+                icon="bi-box-arrow-right"
+                title="Log out of Notable?"
+                body="You'll need your username or email and password to log back in."
+                confirmLabel="Log out"
+                cancelLabel="Stay logged in"
+                onCancel={() => setConfirmLogout(false)}
+                onConfirm={() => {
+                    setConfirmLogout(false)
+                    submit(null, {method: 'post', action: '/main'})
+                }}
+            />
             {createError &&
                 <Toast
                     message={createError}
@@ -189,7 +202,7 @@ export function Avatar({me, size = 'sm'}: {me: Me | null, size?: 'sm' | 'lg' | '
 }
 
 /** The avatar button in the nav and its small menu: who you are, profile, log out. */
-function ProfileMenu({me}: {me: Me | null}) {
+function ProfileMenu({me, onLogout}: {me: Me | null, onLogout: () => void}) {
     const [open, setOpen] = useState(false)
     const buttonRef = useRef<HTMLButtonElement>(null)
     const menuRef = useRef<HTMLDivElement>(null)
@@ -249,11 +262,12 @@ function ProfileMenu({me}: {me: Me | null}) {
                     <Link to="mystack" role="menuitem" className="nav-profile-item">
                         <i className="bi bi-collection" aria-hidden="true"></i>My stacks
                     </Link>
-                    <Form name="logout" method="POST" action="/main" className="nav-profile-logout">
-                        <button type="submit" role="menuitem" className="nav-profile-item">
+                    <div className="nav-profile-logout">
+                        <button type="button" role="menuitem" className="nav-profile-item nav-profile-item-danger"
+                                onClick={() => { setOpen(false); onLogout() }}>
                             <i className="bi bi-box-arrow-right" aria-hidden="true"></i>Log out
                         </button>
-                    </Form>
+                    </div>
                 </div>
             </>}
         </div>

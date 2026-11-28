@@ -6,7 +6,7 @@ import { useEffect, useId, useRef } from "react";
  * (cancel) gets focus first.
  */
 export function ConfirmDialog({
-    open, title, body, confirmLabel, cancelLabel = "Cancel", icon = "bi-exclamation-lg", onConfirm, onCancel
+    open, title, body, confirmLabel, cancelLabel = "Cancel", icon = "bi-exclamation-lg", danger = false, onConfirm, onCancel
 }: {
     open: boolean,
     title: string,
@@ -14,6 +14,8 @@ export function ConfirmDialog({
     confirmLabel: string,
     cancelLabel?: string,
     icon?: string,
+    /** Red confirm button, for actions like logging out or deleting. */
+    danger?: boolean,
     onConfirm: () => void,
     onCancel: () => void,
 }){
@@ -31,7 +33,7 @@ export function ConfirmDialog({
     return (
         <dialog
             ref={ref}
-            className="confirm-dialog"
+            className={`confirm-dialog${danger ? " confirm-dialog-danger" : ""}`}
             role="alertdialog"
             aria-labelledby={titleId}
             aria-describedby={bodyId}
