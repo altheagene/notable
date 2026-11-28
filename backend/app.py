@@ -1448,6 +1448,49 @@ def record_study(data: dict = Body(...), user_id: int = Depends(current_user)):
     return {'success': True}
 
 
+DAILY_GOALS = (10, 20, 30, 50)  # cards a day someone can aim for
+DEFAULT_DAILY_GOAL = 20
+
+
+def daily_progress(user_id, today):
+    """Cards studied today against the daily goal, the streak, and the last 7 days."""
+    user = fetch_one('SELECT daily_goal FROM users WHERE user_id = %s', (user_id,))
+    goal = (user or {}).get('daily_goal') or DEFAULT_DAILY_GOAL
+    week_start = today - timedelta(days=6)
+    rows = fetch_all(
+        '''
+        SELECT DATE(finished_at) AS day, SUM(total) AS cards FROM study_sessions
+        WHERE user_id = %s AND finished_at >= %s GROUP BY DATE(finished_at)
+        ''',
+        (user_id, week_start)
+    )
+    by_day = {row['day']: int(row['cards'] or 0) for row in rows}
+    days = [row['day'] for row in fetch_all(
+        'SELECT DISTINCT DATE(finished_at) AS day FROM study_sessions WHERE user_id = %s', (user_id,)
+    )]
+    return {
+        'goal': int(goal),
+        'today_cards': by_day.get(today, 0),
+        'streak': study_streak(days),
+        'week': [
+            {'day': (week_start + timedelta(days=i)).isoformat(), 'cards': by_day.get(week_start + timedelta(days=i), 0)}
+            for i in range(7)
+        ],
+    }
+
+
+@app.post('/dailygoal')
+def set_daily_goal(data: dict = Body(...), user_id: int = Depends(current_user)):
+    try:
+        goal = int(data.get('goal'))
+    except (TypeError, ValueError):
+        goal = 0
+    if goal not in DAILY_GOALS:
+        bad_request(f"Pick a daily goal of {', '.join(map(str, DAILY_GOALS))} cards.")
+    execute('UPDATE users SET daily_goal = %s WHERE user_id = %s', (goal, user_id))
+    return {'goal': goal}
+
+
 @app.post('/reviewsummary')
 def review_summary(user_id: int = Depends(current_user)):
     """What's due today, for the library's "Due today" card."""
@@ -1480,6 +1523,7 @@ def review_summary(user_id: int = Depends(current_user)):
     )
     due = sum(int(row['due']) for row in stacks)
     return {
+        **daily_progress(user_id, today),
         'due': due,
         'session': min(due, REVIEW_SESSION_MAX),
         'stacks': [
@@ -2093,6 +2137,9 @@ def run_schema_updates():
         )
         '''
     )
+
+    if not _column('users', 'daily_goal'):
+        execute('ALTER TABLE users ADD COLUMN daily_goal SMALLINT NULL')
 
     if not _column('users', 'avatar_color'):
         execute('ALTER TABLE users ADD COLUMN avatar_color VARCHAR(20) NULL')

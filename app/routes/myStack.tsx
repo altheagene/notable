@@ -32,7 +32,13 @@ export type ReviewSummary = {
     known: number
     next: {day: string, cards: number} | null
     today: string
+    goal: number
+    today_cards: number
+    streak: number
+    week: {day: string, cards: number}[]
 }
+
+const DAILY_GOALS = [10, 20, 30, 50]
 
 type Folder = {
     folder_id: number
@@ -594,6 +600,8 @@ export default function MyFlashcards(){
                     </p>}
 
                 {review && !query && !isNewLibrary && stacks !== undefined &&
+                    <TodayStrip review={review} />}
+                {review && !query && !isNewLibrary && stacks !== undefined &&
                     <DuePanel review={review} />}
 
                 {recent.length > 0 && !query &&
@@ -973,6 +981,96 @@ function whenDue(day: string, today: string) {
     if (days <= 1) return 'tomorrow'
     if (days < 7) return `on ${new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {weekday: 'long', timeZone: 'UTC'})}`
     return `in ${days} days`
+}
+
+/** Cards studied today against the daily goal, plus the streak and the last 7 days. */
+function TodayStrip({review}: {review: ReviewSummary}) {
+    const [goal, setGoal] = useState(review.goal)
+    const [picking, setPicking] = useState(false)
+    const [goalError, setGoalError] = useState(false)
+    const done = review.today_cards
+    const left = Math.max(0, goal - done)
+    const met = left === 0
+    const radius = 26
+    const circumference = 2 * Math.PI * radius
+    const fill = Math.min(1, done / goal)
+
+    async function chooseGoal(next: number) {
+        const previous = goal
+        setGoal(next)
+        setPicking(false)
+        setGoalError(false)
+        try {
+            await post('/dailygoal', {goal: next})
+        } catch {
+            setGoal(previous)
+            setGoalError(true)
+        }
+    }
+
+    const streakNote = review.streak === 0
+        ? 'Study today to start one.'
+        : done > 0 ? 'You studied today. See you tomorrow!' : 'Study today to keep it going.'
+
+    return (
+        <section className="lib-today" aria-label="Today">
+            <div className={`lib-today-tile lib-today-goal${met ? ' lib-today-met' : ''}`}>
+                <svg className="lib-ring" viewBox="0 0 64 64" role="img" aria-label={`${done} of ${goal} cards studied today`}>
+                    <circle cx="32" cy="32" r={radius} className="lib-ring-track" />
+                    <circle
+                        cx="32" cy="32" r={radius}
+                        className="lib-ring-fill"
+                        strokeDasharray={circumference}
+                        strokeDashoffset={circumference * (1 - fill)}
+                    />
+                    {met
+                        ? <path d="M23 33l6 6 12-13" className="lib-ring-check" />
+                        : <text x="32" y="37" textAnchor="middle" className="lib-ring-text">{done}</text>}
+                </svg>
+                <div className="lib-today-text">
+                    <p className="lib-today-label">Today’s goal · {goal} cards</p>
+                    <h2>{met ? 'Goal met. Nice work!' : done === 0 ? `Study ${goal} cards today` : `${left} more ${left === 1 ? 'card' : 'cards'} to go`}</h2>
+                    <button type="button" className="lib-today-edit" aria-expanded={picking} onClick={() => setPicking(open => !open)}>
+                        Change goal
+                    </button>
+                    {picking &&
+                        <div className="lib-goal-picker" role="group" aria-label="Cards a day">
+                            {DAILY_GOALS.map(option => (
+                                <button key={option} type="button" aria-pressed={option === goal} onClick={() => chooseGoal(option)}>
+                                    {option}
+                                </button>
+                            ))}
+                        </div>}
+                    {goalError && <p className="lib-today-error" role="alert">Couldn’t save your goal. Try again.</p>}
+                </div>
+            </div>
+
+            <div className="lib-today-tile lib-today-streak">
+                <span className={`lib-flame${review.streak > 0 ? ' lib-flame-on' : ''}`} aria-hidden="true"><i className="bi bi-fire"></i></span>
+                <div className="lib-today-text">
+                    <p className="lib-today-label">Streak</p>
+                    <h2><span className="lib-today-big">{review.streak}</span> {review.streak === 1 ? 'day' : 'days'}</h2>
+                    <p className="lib-today-note">{streakNote}</p>
+                </div>
+                <ol className="lib-week" aria-label="Last 7 days">
+                    {review.week.map(day => {
+                        const date = new Date(`${day.day}T00:00:00Z`)
+                        const name = date.toLocaleDateString(undefined, {weekday: 'long', timeZone: 'UTC'})
+                        const isToday = day.day === review.today
+                        return (
+                            <li
+                                key={day.day}
+                                className={`${day.cards > 0 ? 'lib-week-on' : ''}${isToday ? ' lib-week-today' : ''}`}
+                                aria-label={`${isToday ? 'Today' : name}: ${day.cards ? `${day.cards} cards` : 'no study'}`}
+                            >
+                                <span aria-hidden="true">{name.charAt(0)}</span>
+                            </li>
+                        )
+                    })}
+                </ol>
+            </div>
+        </section>
+    )
 }
 
 /** Today's spaced review: how many cards are due, from which stacks, and a way in. */
