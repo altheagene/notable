@@ -7,14 +7,30 @@ import Generate from '../components/generating'
 
 export async function loader({request} : Route.LoaderArgs){
     const {backendFetch} = await import('../sessions.server.js')
-    try {
-        const me = await backendFetch(request, '/me')
-        return {firstName: String(me?.first_name ?? '').trim()}
-    } catch (error) {
-        // A logged-out visitor is redirected; anything else just loses the greeting.
-        if (error instanceof Response && error.status >= 300 && error.status < 400) throw error
-        return {firstName: ''}
+    // A logged-out visitor is redirected; anything else just loses that part of the page.
+    const softly = async <T,>(path: string, fallback: T): Promise<T> => {
+        try {
+            return await backendFetch(request, path) as T
+        } catch (error) {
+            if (error instanceof Response && error.status >= 300 && error.status < 400) throw error
+            return fallback
+        }
     }
+    const [me, review] = await Promise.all([
+        softly<{first_name?: string} | null>('/me', null),
+        softly<ReviewSummary | null>('/reviewsummary', null),
+    ])
+    return {firstName: String(me?.first_name ?? '').trim(), review}
+}
+
+export type ReviewSummary = {
+    due: number
+    session: number
+    stacks: {stack_id: number, title: string, bg_color: string, due: number}[]
+    scheduled: number
+    known: number
+    next: {day: string, cards: number} | null
+    today: string
 }
 
 type Folder = {
@@ -112,7 +128,7 @@ function Sparkle({className}: {className: string}) {
 
 export default function MyFlashcards(){
     const navigate = useNavigate()
-    const {firstName} = useLoaderData<typeof loader>()
+    const {firstName, review} = useLoaderData<typeof loader>()
     const {searchQuery = ""} = useOutletContext<{searchQuery?: string}>() ?? {}
     const [searchParams, setSearchParams] = useSearchParams()
     const defaultColors = {
@@ -534,6 +550,9 @@ export default function MyFlashcards(){
                         <button type="button" onClick={loadLibrary}>Try again</button>
                     </p>}
 
+                {review && !query && !isNewLibrary && stacks !== undefined &&
+                    <DuePanel review={review} />}
+
                 {recent.length > 0 && !query &&
                     <section className="lib-panel" aria-labelledby="lib-recent-heading">
                         <div className="lib-panel-head">
@@ -863,5 +882,93 @@ function MoveDialog({stack, folders, onClose, onMove, onNewFolder}: {
                 </fieldset>}
             {error && <p className="library-dialog-error" role="alert">{error}</p>}
         </DialogFrame>
+    )
+}
+
+/** "in 3 days", "tomorrow", "on Thursday" for a YYYY-MM-DD day after `today`. */
+function whenDue(day: string, today: string) {
+    const days = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000)
+    if (days <= 1) return 'tomorrow'
+    if (days < 7) return `on ${new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {weekday: 'long', timeZone: 'UTC'})}`
+    return `in ${days} days`
+}
+
+/** Today's spaced review: how many cards are due, from which stacks, and a way in. */
+function DuePanel({review}: {review: ReviewSummary}) {
+    const minutes = Math.max(1, Math.round(review.session * 8 / 60))
+    const shown = review.stacks.slice(0, 4)
+    const more = review.stacks.length - shown.length
+    const knownPercent = review.scheduled ? Math.round(review.known / review.scheduled * 100) : 0
+
+    if (review.scheduled === 0) {
+        return (
+            <section className="lib-due lib-due-intro" aria-labelledby="lib-due-heading">
+                <span className="lib-due-icon" aria-hidden="true"><i className="bi bi-calendar2-check"></i></span>
+                <div>
+                    <h2 id="lib-due-heading">Daily review starts after your first test</h2>
+                    <p>Test yourself on any stack. Notable then brings each card back just before you'd forget it: missed ones tomorrow, known ones days or weeks later.</p>
+                </div>
+            </section>
+        )
+    }
+
+    if (review.due === 0) {
+        return (
+            <section className="lib-due lib-due-clear" aria-labelledby="lib-due-heading">
+                <span className="lib-due-icon" aria-hidden="true"><i className="bi bi-check2-circle"></i></span>
+                <div className="lib-due-text">
+                    <h2 id="lib-due-heading">All caught up</h2>
+                    <p>
+                        {review.next
+                            ? <>Next review {whenDue(review.next.day, review.today)}: <strong>{review.next.cards} {review.next.cards === 1 ? 'card' : 'cards'}</strong>.</>
+                            : 'Nothing else is planned yet.'}
+                    </p>
+                </div>
+                <Mastery known={review.known} scheduled={review.scheduled} percent={knownPercent} />
+            </section>
+        )
+    }
+
+    return (
+        <section className="lib-due" aria-labelledby="lib-due-heading">
+            <div className="lib-due-main">
+                <p className="lib-due-eyebrow"><i className="bi bi-calendar2-check" aria-hidden="true"></i> Due today</p>
+                <h2 id="lib-due-heading">
+                    <span className="lib-due-count">{review.due}</span> {review.due === 1 ? 'card' : 'cards'} to review
+                </h2>
+                <p className="lib-due-meta">
+                    About {minutes} min
+                    {review.due > review.session && <> · doing {review.session} now, the rest stay due</>}
+                </p>
+                <ul className="lib-due-stacks" aria-label="Due from these stacks">
+                    {shown.map(stack => (
+                        <li key={stack.stack_id}>
+                            <span className="lib-due-dot" style={{background: stack.bg_color}} aria-hidden="true"></span>
+                            <span className="lib-due-name">{stack.title}</span>
+                            <span className="lib-due-n">{stack.due}</span>
+                        </li>
+                    ))}
+                    {more > 0 && <li className="lib-due-more">+{more} more</li>}
+                </ul>
+            </div>
+            <div className="lib-due-side">
+                <Link to="/main/quiz/due?start=test" className="lib-due-start">
+                    <span>Start review</span>
+                    <span className="lib-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                </Link>
+                <Mastery known={review.known} scheduled={review.scheduled} percent={knownPercent} />
+            </div>
+        </section>
+    )
+}
+
+function Mastery({known, scheduled, percent}: {known: number, scheduled: number, percent: number}) {
+    return (
+        <div className="lib-due-mastery">
+            <span><strong>{known}</strong> of {scheduled} cards known</span>
+            <span className="lib-due-bar" role="img" aria-label={`${percent}% of planned cards known`}>
+                <span style={{width: `${percent}%`}}></span>
+            </span>
+        </div>
     )
 }

@@ -9,20 +9,27 @@ import '../app.css';
 
 // ?cards=12,15 studies just those cards (e.g. the ones you missed last time).
 // ?start=test|review skips the start screen (used by "Retake" on the results page).
+// /main/quiz/due is the daily review: today's due cards from every stack.
 export async function loader({request, params} : Route.LoaderArgs){
     const {backendFetch} = await import('../sessions.server')
-    const stack = await backendFetch(request, '/studystack', {stack_id : params.stackid})
     const url = new URL(request.url)
     const only = url.searchParams.get('cards')
     const startParam = url.searchParams.get('start')
     const start = startParam === 'test' || startParam === 'review' ? startParam : null
+    if (params.stackid === 'due') {
+        const ids = only && /^\d+(,\d+)*$/.test(only) ? only.split(',').map(Number) : null
+        const review = await backendFetch(request, '/reviewcards', ids ? {card_ids: ids} : {})
+        // A review is always a test: marking each card is what plans the next one.
+        return {...review, subset: !!ids, start: start ?? 'test', review: true}
+    }
+    const stack = await backendFetch(request, '/studystack', {stack_id : params.stackid})
     if (only && /^\d+(,\d+)*$/.test(only)) {
         const wanted = new Set(only.split(',').map(Number))
         const subset = stack.cards.filter((card: Card) => wanted.has(card.card_id))
         // Retrying missed cards always goes straight into a test.
-        if (subset.length > 0) return {...stack, cards: subset, subset: true, start: start ?? 'test'}
+        if (subset.length > 0) return {...stack, cards: subset, subset: true, start: start ?? 'test', review: false}
     }
-    return {...stack, subset: false, start}
+    return {...stack, subset: false, start, review: false}
 }
 
 // Remount when the URL changes (e.g. "Study missed cards") so state starts fresh.
@@ -42,7 +49,13 @@ type Card = {
     question: string
     answer: string
     image?: string | null
+    // Daily review only: which stack the card is from.
+    stack_id?: number
+    stack_title?: string
+    stack_color?: string
 }
+
+type Progress = {new: number, learning: number, known: number, due: number}
 
 type LastSession = {correct: number, total: number, finished_at: number} | null
 
@@ -90,6 +103,8 @@ function QuizPage(){
     const stack = useLoaderData<typeof loader>()
     const cards: Card[] = stack.cards
     const isSubset: boolean = stack.subset
+    const isReview: boolean = stack.review
+    const progress: Progress | null = stack.progress ?? null
     const lastSession: LastSession = stack.last_session ?? null
     const title: string = stack.stack_details?.stack_title || "Untitled stack"
     const deckColor: string = stack.stack_details?.bg_color || '#E4DCF7'
@@ -216,24 +231,32 @@ function QuizPage(){
             // which overflowed its ~4 KB limit on stacks with photos or many cards.)
             const answers = answerTrack.map(answer => answer ? '1' : '0').join('')
             const seconds = Math.round((Date.now() - startedAt.current) / 1000)
-            const only = isSubset ? `&cards=${cards.map(card => card.card_id).join(',')}` : ''
+            const ids = cards.map(card => card.card_id).join(',')
+            // A review's cards change every day, so its results always name them.
+            const only = isSubset || isReview ? `&cards=${ids}` : ''
+            const retry = isReview && isSubset ? '&retry=1' : ''
             // Last time's score, for "up from 60%". Only comparable on a full run.
-            const prev = !isSubset && lastSession && lastSession.total > 0
+            const prev = !isSubset && !isReview && lastSession && lastSession.total > 0
                 ? `&prev=${Math.round(lastSession.correct / lastSession.total * 100)}` : ''
-            // Saved for the library ("Jump back in", last score). keepalive lets it finish
-            // while the page moves on; a failure here only means it isn't listed.
+            // Each card's mark plans when it comes back for review. Also saved for the
+            // library ("Jump back in", last score). keepalive lets it finish while the
+            // page moves on; a failure here only means it isn't counted.
+            const marks = cards.map((card, index) => ({card_id: card.card_id, correct: answerTrack[index]}))
             fetch(`${API_URL}/recordstudy`, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    stack_id: stackId,
-                    correct: answerTrack.filter(Boolean).length,
-                    total: answerTrack.length,
-                    seconds
-                }),
+                body: JSON.stringify(isReview
+                    ? {review: true, marks, seconds}
+                    : {
+                        stack_id: stackId,
+                        correct: answerTrack.filter(Boolean).length,
+                        total: answerTrack.length,
+                        seconds,
+                        marks
+                    }),
                 keepalive: true
             }).catch(() => {})
-            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}${only}${prev}`)
+            navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}${only}${retry}${prev}`)
         }
     }, [answerTrack])
 
@@ -298,6 +321,26 @@ function QuizPage(){
         return () => document.removeEventListener('keydown', listener)
     }, [])
 
+    // A review with nothing left to do (finished elsewhere, or cards deleted).
+    if (cards.length === 0 && isReview) {
+        return(
+            <div className="quiz-page">
+                <QuizBar title="Daily review" onClose={() => navigate('/main/mystack')} />
+                <div className="quiz-empty">
+                    <DeckPreview color={deckColor} title="Daily review" count={0} />
+                    <h1>Nothing to review right now</h1>
+                    <p>You're all caught up. New cards join your reviews when you test yourself on a stack.</p>
+                    <div className="quiz-start-links">
+                        <Link to="/main/mystack" className="quiz-cta">
+                            Back to stacks
+                            <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-up-right"></i></span>
+                        </Link>
+                    </div>
+                </div>
+            </div>
+        )
+    }
+
     // Nothing to study yet: point to the editor instead of rendering an empty deck.
     if (cards.length === 0) {
         return(
@@ -345,9 +388,9 @@ function QuizPage(){
                                 <i className={`bi ${track ? 'bi-eye' : 'bi-patch-question'}`} aria-hidden="true"></i>
                                 {track ? 'Switch to just reviewing' : 'Switch to testing yourself'}
                             </button>
-                            <Link role="menuitem" to={`/main/mystack/${stackId}`}>
+                            <Link role="menuitem" to={`/main/mystack/${isReview ? myCard?.stack_id : stackId}`}>
                                 <i className="bi bi-pencil" aria-hidden="true"></i>
-                                Edit cards
+                                {isReview ? 'Edit this card’s stack' : 'Edit cards'}
                             </Link>
                             <button type="button" role="menuitem" className="quiz-menu-keys" onClick={() => { setMenuOpen(false); setHelpOpen(true) }}>
                                 <i className="bi bi-keyboard" aria-hidden="true"></i>
@@ -371,6 +414,7 @@ function QuizPage(){
                     color={deckColor}
                     count={cards.length}
                     lastSession={lastSession}
+                    progress={progress}
                     stackId={stackId}
                     onStart={begin}
                 />}
@@ -386,10 +430,16 @@ function QuizPage(){
 
             {phase === 'session' &&
             <div className="quiz-session">
-                {isSubset &&
+                {isSubset && !isReview &&
                     <p className="quiz-subset">
                         Retrying the {cards.length} {cards.length === 1 ? "card" : "cards"} you missed ·{" "}
                         <Link to={`/main/quiz/${stackId}`}>Study all cards</Link>
+                    </p>}
+                {isReview && phase === 'session' && answerTrack.length === 0 && currentCard === 0 && !notice &&
+                    <p className="quiz-subset">
+                        {isSubset
+                            ? <>Going over the {cards.length} {cards.length === 1 ? "card" : "cards"} again. Marks still count.</>
+                            : <>Mixed from your stacks. Mark each one: <b>got it</b> spaces it out, <b>still learning</b> brings it back tomorrow.</>}
                     </p>}
                 {notice &&
                     <p className="quiz-notice" role="status">{notice}</p>}
@@ -406,6 +456,7 @@ function QuizPage(){
                             test={track}
                             onSwipe={onSwipe}>
                             <CardFaces
+                                fromStack={isReview}
                                 card={myCard}
                                 isFlipped={isFlipped}
                                 onFlip={flipIt}
@@ -549,11 +600,12 @@ function DeckPreview({color, title, count}: {color: string, title: string, count
     )
 }
 
-function StartScreen({title, color, count, lastSession, stackId, onStart}: {
+function StartScreen({title, color, count, lastSession, progress, stackId, onStart}: {
     title: string
     color: string
     count: number
     lastSession: LastSession
+    progress: Progress | null
     stackId: string | undefined
     onStart: (test: boolean) => void
 }) {
@@ -568,8 +620,11 @@ function StartScreen({title, color, count, lastSession, stackId, onStart}: {
             <p className="quiz-start-meta">
                 {lastSession && lastPercent != null
                     ? <>Last time: <b>{lastSession.correct}/{lastSession.total}</b> ({lastPercent}%) · {timeAgo(lastSession.finished_at)}</>
-                    : <>First time studying this stack. Good luck!</>}
+                    : progress && progress.new < progress.new + progress.learning + progress.known
+                        ? <>You've reviewed some of these cards. Test the whole stack to see where you are.</>
+                        : <>First time studying this stack. Good luck!</>}
             </p>
+            {progress && <ProgressStrip progress={progress} />}
             <div className="quiz-start-choices">
                 <button ref={firstButton} type="button" className="quiz-choice quiz-choice-main" onClick={() => onStart(true)}>
                     <span className="quiz-choice-icon" aria-hidden="true"><i className="bi bi-patch-question"></i></span>
@@ -662,7 +717,8 @@ function textSize(text: string, hasImage = false) {
 }
 
 // Both sides of a card. Long text scrolls inside the card instead of spilling out.
-function CardFaces({card, isFlipped, onFlip, showHint, swipeHint}: {
+function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, fromStack = false}: {
+    fromStack?: boolean
     card: Card
     isFlipped: boolean
     onFlip: () => void
@@ -683,7 +739,12 @@ function CardFaces({card, isFlipped, onFlip, showHint, swipeHint}: {
                 aria-hidden={isFlipped}
                 onClick={flip}
                 className="quiz-face backface-hidden">
-                <span className="quiz-face-label">Question</span>
+                {fromStack && card.stack_title
+                    ? <span className="quiz-face-label quiz-face-from">
+                        <span className="quiz-face-dot" style={{background: card.stack_color}} aria-hidden="true"></span>
+                        <span className="sr-only">From </span>{card.stack_title}
+                      </span>
+                    : <span className="quiz-face-label">Question</span>}
                 <div className={`quiz-face-body ${textSize(card.question, !!card.image)}`}>
                     {card.image && <img src={card.image} alt="" />}
                     <p>{card.question}</p>
@@ -799,5 +860,36 @@ function ReviewDone({total, elapsed, onTest, onReview, onExit}: {
             </div>
             <div className="qr-wave" aria-hidden="true"></div>
         </section>
+    )
+}
+
+/** How much of the stack is known, being learned, or not tested yet. */
+function ProgressStrip({progress}: {progress: Progress}) {
+    const total = progress.new + progress.learning + progress.known
+    if (total === 0 || progress.new === total) return null
+    const parts = [
+        {key: 'known', label: 'known', n: progress.known},
+        {key: 'learning', label: 'learning', n: progress.learning},
+        {key: 'new', label: 'not tested yet', n: progress.new},
+    ].filter(part => part.n > 0)
+    return (
+        <div className="quiz-progress">
+            <span className="quiz-progress-bar" role="img"
+                  aria-label={parts.map(part => `${part.n} ${part.label}`).join(', ')}>
+                {parts.map(part => (
+                    <span key={part.key} data-part={part.key} style={{flexGrow: part.n}}></span>
+                ))}
+            </span>
+            <ul className="quiz-progress-legend" aria-hidden="true">
+                {parts.map(part => (
+                    <li key={part.key} data-part={part.key}><b>{part.n}</b> {part.label}</li>
+                ))}
+            </ul>
+            {progress.due > 0 &&
+                <p className="quiz-progress-due">
+                    <i className="bi bi-calendar2-check" aria-hidden="true"></i>
+                    {progress.due} due for review today
+                </p>}
+        </div>
     )
 }

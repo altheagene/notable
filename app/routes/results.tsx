@@ -13,11 +13,12 @@ type ResultData = {
     cards: ResultCard[]
     answerTrack: boolean[]
     title: string
-    stackId: number
+    stackId: string
     seconds: number | null
     subset: boolean
     previous: number | null
     color: string
+    review: boolean
 }
 
 export async function loader({request} : Route.LoaderArgs){
@@ -31,6 +32,25 @@ export async function loader({request} : Route.LoaderArgs){
 
     // ?stack=<id>&answers=<one 1/0 per card, in quiz order>&time=<seconds>
     // [&cards=<ids> when only some cards were studied]
+    // A daily review is ?stack=due&cards=<ids, in quiz order>[&retry=1].
+    const seconds = time && /^\d{1,6}$/.test(time) ? Number(time) : null
+    if (stackId === 'due' && only && /^\d+(,\d+)*$/.test(only) && /^[01]+$/.test(answers)) {
+        const review = await backendFetch(request, '/reviewcards', {card_ids: only.split(',').map(Number)})
+        const cards = (review.cards as ResultCard[])
+            .slice(0, answers.length)
+            .map(card => ({card_id: card.card_id, question: card.question, answer: card.answer}))
+        return {
+            cards,
+            answerTrack: [...answers].slice(0, cards.length).map(answer => answer === '1'),
+            title: 'Daily review',
+            stackId: 'due',
+            seconds,
+            subset: url.searchParams.get('retry') === '1',
+            previous: null,
+            color: '#E4DCF7',
+            review: true,
+        }
+    }
     if (!stackId || !/^\d+$/.test(stackId) || !/^[01]+$/.test(answers)) {
         throw redirect('/main/mystack')
     }
@@ -51,11 +71,12 @@ export async function loader({request} : Route.LoaderArgs){
         cards,
         answerTrack: [...answers].slice(0, cards.length).map(answer => answer === '1'),
         title: stack.stack_details.stack_title,
-        stackId: Number(stackId),
-        seconds: time && /^\d{1,6}$/.test(time) ? Number(time) : null,
+        stackId: stackId,
+        seconds,
         subset,
         previous: prev && /^\d{1,3}$/.test(prev) && Number(prev) <= 100 ? Number(prev) : null,
-        color: stack.stack_details.bg_color || '#E4DCF7'
+        color: stack.stack_details.bg_color || '#E4DCF7',
+        review: false,
     }
 }
 
@@ -108,7 +129,7 @@ function MiniCard({card, right}: {card: ResultCard, right: boolean}) {
     )
 }
 
-function TrackedResult({cards, answerTrack, stackId, seconds, subset, previous} : ResultData){
+function TrackedResult({cards, answerTrack, stackId, seconds, subset, previous, review} : ResultData){
     const correct = answerTrack.filter(ans => ans).length
     const percent = cards.length ? Math.round((correct / cards.length) * 100) : 0
     const missed = cards.filter((_, index) => !answerTrack[index])
@@ -117,11 +138,19 @@ function TrackedResult({cards, answerTrack, stackId, seconds, subset, previous} 
         : percent >= 80 ? "Great work!"
         : percent >= 50 ? "Getting there"
         : "Good start"
-    const message = missed.length === 0
-        ? "Every card, right. Come back in a few days to keep it fresh."
-        : `${missed.length} ${missed.length === 1 ? "card needs" : "cards need"} another look. They're below.`
+    const message = review
+        ? missed.length === 0
+            ? "Every card, right. Each one now waits longer before it comes back."
+            : `${missed.length} ${missed.length === 1 ? "card comes" : "cards come"} back tomorrow. The rest are spaced further out.`
+        : missed.length === 0
+            ? "Every card, right. They'll come back in your daily review to keep them fresh."
+            : `${missed.length} ${missed.length === 1 ? "card needs" : "cards need"} another look. They're below.`
     const change = previous == null ? null : percent - previous
     const missedLink = `/main/quiz/${stackId}?cards=${missed.map(card => card.card_id).join(',')}`
+    // A review's "again" means these same cards, not whatever is due next.
+    const againLink = review
+        ? `/main/quiz/due?cards=${cards.map(card => card.card_id).join(',')}&start=test`
+        : `/main/quiz/${stackId}?start=test`
 
     return(
         <>
@@ -149,16 +178,17 @@ function TrackedResult({cards, answerTrack, stackId, seconds, subset, previous} 
                                 Study the {missed.length} missed {missed.length === 1 ? "card" : "cards"}
                                 <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
                               </Link>
-                            : <Link className="quiz-cta" to={`/main/quiz/${stackId}?start=test`}>
-                                Test again
+                            : <Link className="quiz-cta" to={review ? '/main/mystack' : againLink}>
+                                {review ? 'Done for today' : 'Test again'}
                                 <span className="quiz-cta-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
                               </Link>}
                         {missed.length > 0 &&
-                            <Link className="qr-secondary" to={`/main/quiz/${stackId}?start=test`}>
+                            <Link className="qr-secondary" to={againLink}>
                                 <i className="bi bi-arrow-clockwise" aria-hidden="true"></i>
-                                {subset ? "Study all cards" : "Retake all"}
+                                {review ? "Go over all of them again" : subset ? "Study all cards" : "Retake all"}
                             </Link>}
-                        <Link className="quiz-text-link" to="/main/mystack">Back to stacks</Link>
+                        {!(review && missed.length === 0) &&
+                            <Link className="quiz-text-link" to="/main/mystack">Back to stacks</Link>}
                     </div>
                 </div>
                 <div className="qr-wave" aria-hidden="true"></div>

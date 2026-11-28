@@ -53,6 +53,32 @@ function ArrowPill({ to, children, variant = "cream" }: { to: string, children: 
   )
 }
 
+/**
+ * In-page links (#how, #try) glide to their section instead of jumping.
+ * Done here rather than with `html { scroll-behavior: smooth }`, which would
+ * also animate every page change in the app. Respects reduced motion.
+ */
+function scrollToSection(event: React.MouseEvent<HTMLElement>){
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const link = (event.target as Element).closest?.('a[href^="#"]')
+  const id = link?.getAttribute('href')?.slice(1)
+  const section = id ? document.getElementById(id) : null
+  if (!section) return
+  event.preventDefault()
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  // Sections rise 24px into place as they scroll in (landing-rise), so measure
+  // the layout position, which ignores that transform; scrollIntoView would
+  // aim at the still-lowered section and stop 24px short.
+  let top = 0
+  for (let el: HTMLElement | null = section; el; el = el.offsetParent as HTMLElement | null) top += el.offsetTop
+  const margin = parseFloat(getComputedStyle(section).scrollMarginTop) || 0
+  window.scrollTo({ top: Math.max(0, top - margin), behavior: reduce ? 'auto' : 'smooth' })
+  history.pushState(null, '', `#${id}`)
+  // Move keyboard focus with the view, without a second jump.
+  if (!section.hasAttribute('tabindex')) section.setAttribute('tabindex', '-1')
+  section.focus({ preventScroll: true })
+}
+
 export default function Landing(){
   const [topic, setTopic] = useState<(typeof SAMPLES)[number]["id"]>("biology")
   const [flipped, setFlipped] = useState(false)
@@ -64,7 +90,7 @@ export default function Landing(){
   }
 
   return(
-      <div className="landing">
+      <div className="landing" onClick={scrollToSection}>
         <header className="landing-hero">
           <nav className="landing-nav">
             <Link to="/" className="landing-brand">

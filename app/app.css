@@ -13,6 +13,14 @@
   --color-lemon: #ffe9a8;
 }
 
+/* One scrollbar everywhere: a deep lilac thumb (about 4.6:1 on white) on a
+   pale lilac track, so you can always see where you are on the page.
+   scrollbar-color is inherited, so every scrolling box picks it up. Rules that
+   hide a scrollbar (scrollbar-width: none) still win. */
+html {
+  scrollbar-color: #7a6bb3 #ece6f7;
+}
+
 /* dark:bg-gray-950 */
 html,
 body {
@@ -77,8 +85,6 @@ button{
   padding: 1.5rem clamp(1.25rem, 4vw, 3rem) 2rem;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #d4c8ea transparent;
 }
 
 /* top bar: logo chip + back home */
@@ -1031,7 +1037,8 @@ a.auth-cta { text-decoration: none; }
 }
 
 /* Try a card */
-.landing-try { scroll-margin-top: 1.5rem; }
+/* In-page links stop with a little breathing room above each section. */
+.landing-panel[id] { scroll-margin-top: 1.5rem; }
 
 .landing-try-body {
   display: grid;
@@ -1617,8 +1624,6 @@ a.auth-cta { text-decoration: none; }
   height: calc(100dvh - 3.75rem);
   overflow: auto;
   background: #fff;
-  scrollbar-width: thin;
-  scrollbar-color: #c9b8cc #f7f4fb;
 }
 
 .library-drawer {
@@ -4549,8 +4554,6 @@ button.library-tile {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #c9b8cc #fff;
 }
 
 /* ---------- navy header ---------- */
@@ -5875,3 +5878,192 @@ button.library-tile {
 .confirm-dialog-danger .confirm-primary { background: #b4232f; color: #fff; }
 .confirm-dialog-danger .confirm-primary:hover { background: #951b26; }
 .confirm-dialog-danger .confirm-actions .confirm-primary:focus-visible { outline-color: #b4232f; }
+
+/* Sections focused after an in-page link glide into view; no box around them. */
+.landing-panel:focus { outline: none; }
+
+/* ==================== Due today (spaced review) ==================== */
+.lib-due {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1.25rem 2rem;
+  align-items: center;
+  padding: clamp(1.25rem, 3vw, 1.75rem) clamp(1.25rem, 3vw, 2rem);
+  border: 2px solid var(--lb-ink);
+  border-radius: 2rem;
+  background: var(--lb-cream);
+  box-shadow: 5px 6px 0 var(--lb-ink);
+}
+.lib-due-main { min-width: 0; }
+.lib-due-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.5rem;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: var(--lb-lemon);
+  border: 1.5px solid var(--lb-ink);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.lib-due h2 {
+  margin: 0;
+  font-size: clamp(1.4rem, 2.8vw, 1.9rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+.lib-due-count { font-size: 1.35em; font-weight: 800; }
+.lib-due-meta { margin: 0.35rem 0 0; color: #4a4466; font-size: 0.92rem; font-weight: 600; }
+
+.lib-due-stacks { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.9rem 0 0; padding: 0; list-style: none; }
+.lib-due-stacks li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  padding: 0.3rem 0.4rem 0.3rem 0.55rem;
+  border-radius: 999px;
+  background: #fff;
+  border: 1.5px solid rgba(22, 18, 43, 0.14);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.lib-due-dot { flex: none; width: 0.7rem; height: 0.7rem; border-radius: 50%; border: 1.5px solid var(--lb-ink); }
+.lib-due-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }
+.lib-due-n { flex: none; padding: 0.05rem 0.45rem; border-radius: 999px; background: var(--lb-ink); color: var(--lb-cream); font-size: 0.75rem; }
+.lib-due-stacks .lib-due-more { padding-inline: 0.65rem; color: var(--lb-muted); background: transparent; border-style: dashed; }
+
+.lib-due-side { display: grid; gap: 0.85rem; justify-items: stretch; min-width: 14rem; }
+.lib-due-start {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  min-height: 3.25rem;
+  padding: 0 0.6rem 0 1.4rem;
+  border-radius: 999px;
+  background: var(--lb-ink);
+  color: var(--lb-cream);
+  font-weight: 800;
+  font-size: 1.05rem;
+  text-decoration: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.lib-due-start .lib-chip { width: 2.3rem; height: 2.3rem; background: var(--lb-lemon); color: var(--lb-ink); }
+.lib-due-start:hover { transform: translateY(-2px); box-shadow: 0 6px 0 -1px rgba(22, 18, 43, 0.25); }
+.lib-due-start:hover .lib-chip { transform: translateX(2px); }
+.lib-due-start:focus-visible { outline: 3px solid var(--lb-ink); outline-offset: 3px; }
+
+.lib-due-mastery { display: grid; gap: 0.35rem; font-size: 0.82rem; color: #4a4466; }
+.lib-due-mastery strong { color: var(--lb-ink); }
+.lib-due-bar { display: block; height: 0.5rem; border-radius: 999px; background: rgba(22, 18, 43, 0.1); overflow: hidden; }
+.lib-due-bar span { display: block; height: 100%; border-radius: inherit; background: #1d7a5c; }
+
+.lib-due-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 14px;
+  border: 2px solid var(--lb-ink);
+  background: var(--lb-lemon);
+  font-size: 1.2rem;
+  transform: rotate(-4deg);
+}
+.lib-due-clear,
+.lib-due-intro {
+  display: flex;
+  align-items: center;
+  gap: 1rem 1.25rem;
+  flex-wrap: wrap;
+  box-shadow: none;
+  border-width: 1.5px;
+}
+.lib-due-clear { background: #eaf8f2; border-color: #a9dcc8; }
+.lib-due-clear .lib-due-icon { background: #c8f0e4; }
+.lib-due-clear .lib-due-text { flex: 1 1 16rem; min-width: 0; }
+.lib-due-clear h2,
+.lib-due-intro h2 { font-size: 1.15rem; }
+.lib-due-clear p,
+.lib-due-intro p { margin: 0.2rem 0 0; color: #4a4466; font-size: 0.92rem; }
+.lib-due-clear .lib-due-mastery { flex: 0 1 15rem; }
+.lib-due-intro { background: #fff; border-color: var(--lb-line-strong); border-style: dashed; }
+.lib-due-intro > div { flex: 1 1 16rem; min-width: 0; }
+.lib-due-intro p { max-width: 40rem; }
+
+@media (max-width: 640px) {
+  .lib-due { grid-template-columns: minmax(0, 1fr); }
+  .lib-due:not(.lib-due-clear):not(.lib-due-intro) { box-shadow: 4px 5px 0 var(--lb-ink); }
+  .lib-due-side { min-width: 0; }
+  .lib-due-name { max-width: 9rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-due-start, .lib-due-start .lib-chip { transition: none; }
+}
+
+/* ---------- spaced review: progress on the start screen, stack on review cards ---------- */
+.quiz-progress { display: grid; gap: 0.5rem; width: min(22rem, 100%); }
+.quiz-progress-bar {
+  display: flex;
+  gap: 3px;
+  height: 0.55rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(246, 240, 220, 0.1);
+}
+.quiz-progress-bar span { display: block; min-width: 6px; }
+.quiz-progress [data-part="known"] { --part: #8fe0c2; }
+.quiz-progress [data-part="learning"] { --part: #ffe9a8; }
+.quiz-progress [data-part="new"] { --part: rgba(246, 240, 220, 0.28); }
+.quiz-progress-bar span { background: var(--part); }
+.quiz-progress-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem 0.9rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+  color: var(--q-soft);
+}
+.quiz-progress-legend li { display: inline-flex; align-items: center; gap: 0.35rem; }
+.quiz-progress-legend li::before { content: ""; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--part); }
+.quiz-progress-legend b { color: var(--q-cream); }
+.quiz-progress-due {
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.15rem 0 0;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: #ffe9a8;
+  color: #16122b;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.quiz-face-from {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  background: #fff;
+  border: 1.5px solid rgba(22, 18, 43, 0.15);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quiz-face-dot { flex: none; width: 0.65rem; height: 0.65rem; border-radius: 50%; border: 1.5px solid #16122b; }
+.quiz-subset b { color: var(--q-cream); }

@@ -1241,24 +1241,252 @@ def delete_account(data: dict = Body(...), user_id: int = Depends(current_user))
     return {'success': True}
 
 
+# ---------------------------- SPACED REVIEW ----------------------------
+# Each card you mark climbs a ladder of gaps: get it right when it's due and it
+# comes back later; get it wrong and it starts over tomorrow. Right answers on a
+# card that isn't due yet (cramming) don't move it up. Days are UTC, like streaks.
+REVIEW_GAPS = (1, 3, 7, 14, 30, 60, 120)   # days until the next review, per step
+KNOWN_STEP = 3                              # from a 14-day gap on, a card counts as known
+REVIEW_SESSION_MAX = 40                     # cards in one daily review
+
+
+def _parse_marks(raw):
+    """[{card_id, correct}] → [(card_id, bool)], without repeats (the last mark wins)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > 10_000:
+        bad_request('Send marks as a list of {card_id, correct}.')
+    marks = {}
+    for mark in raw:
+        try:
+            marks[int(mark['card_id'])] = bool(mark['correct'])
+        except (KeyError, TypeError, ValueError):
+            bad_request('Send marks as a list of {card_id, correct}.')
+    return list(marks.items())
+
+
+def schedule_marks(cur, user_id, marks):
+    """Moves each marked card along its review ladder. `marks` are already owned by the user."""
+    if not marks:
+        return
+    today = utc_today()
+    ids = [card_id for card_id, _ in marks]
+    holes = ', '.join(['%s'] * len(ids))
+    cur.execute(
+        f'SELECT card_id, step, due_on, reviews, lapses FROM card_schedule WHERE card_id IN ({holes}) FOR UPDATE',
+        ids
+    )
+    known = {row['card_id']: row for row in cur.fetchall()}
+    rows = []
+    for card_id, correct in marks:
+        row = known.get(card_id)
+        if row is None:
+            step, due, reviews, lapses = 0, today + timedelta(days=REVIEW_GAPS[0]), 1, 0 if correct else 1
+        elif not correct:
+            step, due, reviews, lapses = 0, today + timedelta(days=1), row['reviews'] + 1, row['lapses'] + 1
+        elif row['due_on'] <= today:
+            step = min(row['step'] + 1, len(REVIEW_GAPS) - 1)
+            due, reviews, lapses = today + timedelta(days=REVIEW_GAPS[step]), row['reviews'] + 1, row['lapses']
+        else:
+            # Right, but not due yet: keep the plan as it is.
+            step, due, reviews, lapses = row['step'], row['due_on'], row['reviews'] + 1, row['lapses']
+        rows.append((card_id, user_id, step, due, reviews, lapses, 1 if correct else 0))
+    cur.executemany(
+        '''
+        INSERT INTO card_schedule (card_id, user_id, step, due_on, reviews, lapses, last_correct, last_reviewed_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, UTC_TIMESTAMP())
+        ON DUPLICATE KEY UPDATE step = VALUES(step), due_on = VALUES(due_on), reviews = VALUES(reviews),
+            lapses = VALUES(lapses), last_correct = VALUES(last_correct), last_reviewed_at = VALUES(last_reviewed_at)
+        ''',
+        rows
+    )
+
+
 @app.post('/recordstudy')
 def record_study(data: dict = Body(...), user_id: int = Depends(current_user)):
-    """Saves one finished quiz, so the library can show what was studied and how it went."""
+    """Saves one finished quiz and plans when each marked card comes back.
+
+    A stack quiz sends stack_id, correct, total, seconds and marks. A daily review
+    (review: true) sends marks and seconds only; it's saved as one session per
+    stack the cards came from, so stats and "Jump back in" still add up."""
+    try:
+        seconds = int(data.get('seconds') or 0)
+    except (TypeError, ValueError):
+        bad_request('Send whole numbers for correct, total and seconds.')
+    if not 0 <= seconds <= 86_400:
+        bad_request('Those study numbers are out of range.')
+    marks = _parse_marks(data.get('marks'))
+
+    if data.get('review'):
+        if not marks:
+            bad_request('Send the marks from the review.')
+        holes = ', '.join(['%s'] * len(marks))
+        owned = {row['card_id']: row['stack_id'] for row in fetch_all(
+            f'''
+            SELECT q.card_id, q.stack_id FROM card_stack_questions q JOIN card_stack c ON c.stack_id = q.stack_id
+            WHERE c.user_id = %s AND q.card_id IN ({holes})
+            ''',
+            [user_id, *[card_id for card_id, _ in marks]]
+        )}
+        marks = [(card_id, correct) for card_id, correct in marks if card_id in owned]
+        if not marks:
+            bad_request('Those cards are no longer in your stacks.')
+        by_stack = {}
+        for card_id, correct in marks:
+            tally = by_stack.setdefault(owned[card_id], [0, 0])
+            tally[0] += 1 if correct else 0
+            tally[1] += 1
+        with transaction() as cur:
+            schedule_marks(cur, user_id, marks)
+            cur.executemany(
+                "INSERT INTO study_sessions (user_id, stack_id, correct, total, seconds, kind) VALUES (%s, %s, %s, %s, %s, 'review')",
+                [(user_id, stack_id, right, total, round(seconds * total / len(marks)))
+                 for stack_id, (right, total) in by_stack.items()]
+            )
+        return {'success': True}
+
     stack_id = required(data, 'stack_id')
     try:
         correct = int(data.get('correct'))
         total = int(data.get('total'))
-        seconds = int(data.get('seconds') or 0)
     except (TypeError, ValueError):
         bad_request('Send whole numbers for correct, total and seconds.')
-    if not (0 < total <= 10_000 and 0 <= correct <= total and 0 <= seconds <= 86_400):
+    if not (0 < total <= 10_000 and 0 <= correct <= total):
         bad_request('Those study numbers are out of range.')
     require_stack(stack_id, user_id)
-    execute(
-        'INSERT INTO study_sessions (user_id, stack_id, correct, total, seconds) VALUES (%s, %s, %s, %s, %s)',
-        (user_id, stack_id, correct, total, seconds)
-    )
+    if marks:
+        holes = ', '.join(['%s'] * len(marks))
+        in_stack = {row['card_id'] for row in fetch_all(
+            f'SELECT card_id FROM card_stack_questions WHERE stack_id = %s AND card_id IN ({holes})',
+            [stack_id, *[card_id for card_id, _ in marks]]
+        )}
+        marks = [(card_id, right) for card_id, right in marks if card_id in in_stack]
+    with transaction() as cur:
+        cur.execute(
+            'INSERT INTO study_sessions (user_id, stack_id, correct, total, seconds) VALUES (%s, %s, %s, %s, %s)',
+            (user_id, stack_id, correct, total, seconds)
+        )
+        schedule_marks(cur, user_id, marks)
     return {'success': True}
+
+
+@app.post('/reviewsummary')
+def review_summary(user_id: int = Depends(current_user)):
+    """What's due today, for the library's "Due today" card."""
+    today = utc_today()
+    stacks = fetch_all(
+        '''
+        SELECT c.stack_id, c.stack_title, c.bg_color, COUNT(*) AS due
+        FROM card_schedule s
+        JOIN card_stack_questions q ON q.card_id = s.card_id
+        JOIN card_stack c ON c.stack_id = q.stack_id
+        WHERE s.user_id = %s AND s.due_on <= %s
+        GROUP BY c.stack_id, c.stack_title, c.bg_color
+        ORDER BY due DESC, c.stack_title
+        ''',
+        (user_id, today)
+    )
+    totals = fetch_one(
+        '''
+        SELECT COUNT(*) AS scheduled, COALESCE(SUM(step >= %s), 0) AS known
+        FROM card_schedule WHERE user_id = %s
+        ''',
+        (KNOWN_STEP, user_id)
+    )
+    upcoming = fetch_one(
+        '''
+        SELECT due_on, COUNT(*) AS cards FROM card_schedule
+        WHERE user_id = %s AND due_on > %s GROUP BY due_on ORDER BY due_on LIMIT 1
+        ''',
+        (user_id, today)
+    )
+    due = sum(int(row['due']) for row in stacks)
+    return {
+        'due': due,
+        'session': min(due, REVIEW_SESSION_MAX),
+        'stacks': [
+            {'stack_id': row['stack_id'], 'title': row['stack_title'] or 'Untitled stack',
+             'bg_color': row['bg_color'] or '#E4DCF7', 'due': int(row['due'])}
+            for row in stacks
+        ],
+        'scheduled': int(totals['scheduled']),
+        'known': int(totals['known']),
+        'next': {'day': upcoming['due_on'].isoformat(), 'cards': int(upcoming['cards'])} if upcoming else None,
+        'today': today.isoformat(),
+    }
+
+
+@app.post('/reviewcards')
+def review_cards(data: dict = Body(default={}), user_id: int = Depends(current_user)):
+    """Cards for a daily review: today's due cards (most overdue first, capped),
+    or the given card_ids in that order (for retries and the results page)."""
+    wanted = data.get('card_ids')
+    columns = '''
+        q.card_id, q.question, q.answer, q.image, c.stack_id, c.stack_title, c.bg_color,
+        s.step, s.due_on
+    '''
+    if wanted:
+        if not isinstance(wanted, list) or len(wanted) > 500:
+            bad_request('Send card_ids as a list.')
+        try:
+            ids = [int(card_id) for card_id in wanted]
+        except (TypeError, ValueError):
+            bad_request('Send card_ids as a list.')
+        holes = ', '.join(['%s'] * len(ids))
+        rows = fetch_all(
+            f'''
+            SELECT {columns} FROM card_stack_questions q
+            JOIN card_stack c ON c.stack_id = q.stack_id
+            LEFT JOIN card_schedule s ON s.card_id = q.card_id
+            WHERE c.user_id = %s AND q.card_id IN ({holes})
+            ''',
+            [user_id, *ids]
+        )
+        by_id = {row['card_id']: row for row in rows}
+        rows = [by_id[card_id] for card_id in dict.fromkeys(ids) if card_id in by_id]
+    else:
+        rows = fetch_all(
+            f'''
+            SELECT {columns} FROM card_schedule s
+            JOIN card_stack_questions q ON q.card_id = s.card_id
+            JOIN card_stack c ON c.stack_id = q.stack_id
+            WHERE s.user_id = %s AND s.due_on <= %s
+            ORDER BY s.due_on, RAND()
+            LIMIT %s
+            ''',
+            (user_id, utc_today(), REVIEW_SESSION_MAX)
+        )
+    cards = [{
+        'card_id': row['card_id'],
+        'question': row['question'],
+        'answer': row['answer'],
+        'image': row['image'],
+        'stack_id': row['stack_id'],
+        'stack_title': row['stack_title'] or 'Untitled stack',
+        'stack_color': row['bg_color'] or '#E4DCF7',
+    } for row in rows]
+    return {
+        'stack_details': {'stack_title': 'Daily review', 'stack_description': '', 'bg_color': '#E4DCF7'},
+        'cards': cards,
+        'last_session': None,
+    }
+
+
+def stack_progress(stack_id, user_id):
+    """How many of a stack's cards are new, still being learned, or known."""
+    row = fetch_one(
+        '''
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(s.card_id IS NOT NULL AND s.step >= %s), 0) AS known,
+               COALESCE(SUM(s.card_id IS NOT NULL AND s.step < %s), 0) AS learning,
+               COALESCE(SUM(s.card_id IS NOT NULL AND s.due_on <= %s), 0) AS due
+        FROM card_stack_questions q LEFT JOIN card_schedule s ON s.card_id = q.card_id AND s.user_id = %s
+        WHERE q.stack_id = %s
+        ''',
+        (KNOWN_STEP, KNOWN_STEP, utc_today(), user_id, stack_id)
+    )
+    total, known, learning = int(row['total']), int(row['known']), int(row['learning'])
+    return {'new': total - known - learning, 'learning': learning, 'known': known, 'due': int(row['due'])}
 
 
 @app.post('/deletestack')
@@ -1655,7 +1883,7 @@ def study_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
         '''
         SELECT correct, total,
                TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', finished_at) AS finished_at
-        FROM study_sessions WHERE stack_id = %s AND user_id = %s
+        FROM study_sessions WHERE stack_id = %s AND user_id = %s AND kind = 'stack'
         ORDER BY session_id DESC LIMIT 1
         ''',
         (stack_id, user_id)
@@ -1666,7 +1894,12 @@ def study_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
         'finished_at': int(last['finished_at'])
     } if last else None
 
-    return {'stack_details': stack_details, 'cards': cards, 'last_session': last_session}
+    return {
+        'stack_details': stack_details,
+        'cards': cards,
+        'last_session': last_session,
+        'progress': stack_progress(stack_id, user_id),
+    }
 
 
 # ========================= SCHEMA UPDATES ============================
@@ -1758,6 +1991,30 @@ def run_schema_updates():
 
     if not _column('card_stack_questions', 'card_order'):
         execute('ALTER TABLE card_stack_questions ADD COLUMN card_order INT NULL')
+
+    if not _column('study_sessions', 'kind'):
+        # 'stack' for a quiz on one stack, 'review' for a share of a daily review.
+        execute("ALTER TABLE study_sessions ADD COLUMN kind VARCHAR(10) NOT NULL DEFAULT 'stack'")
+
+    execute(
+        '''
+        CREATE TABLE IF NOT EXISTS card_schedule (
+            card_id INT NOT NULL PRIMARY KEY,
+            user_id INT NOT NULL,
+            step TINYINT NOT NULL DEFAULT 0,
+            due_on DATE NOT NULL,
+            reviews INT NOT NULL DEFAULT 0,
+            lapses INT NOT NULL DEFAULT 0,
+            last_correct TINYINT NOT NULL DEFAULT 0,
+            last_reviewed_at DATETIME NULL,
+            KEY card_schedule_due (user_id, due_on),
+            CONSTRAINT card_schedule_card_fk FOREIGN KEY (card_id)
+                REFERENCES card_stack_questions (card_id) ON DELETE CASCADE,
+            CONSTRAINT card_schedule_user_fk FOREIGN KEY (user_id)
+                REFERENCES users (user_id) ON DELETE CASCADE
+        )
+        '''
+    )
 
     if not _column('users', 'avatar_color'):
         execute('ALTER TABLE users ADD COLUMN avatar_color VARCHAR(20) NULL')
