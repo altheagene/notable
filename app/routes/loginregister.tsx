@@ -382,7 +382,14 @@ export default function LoginRegister(){
     return(
         <div className="auth-shell">
             <div className="auth-form-col">
-                <AuthLockup className="auth-brand-mobile" />
+                <header className="auth-top">
+                    <AuthLockup />
+                    <Link to="/" className="auth-home">
+                        <i className="bi bi-arrow-left" aria-hidden="true"></i>
+                        Home
+                    </Link>
+                </header>
+                <div className="auth-body">
                 <AuthTabs chosen={chosen} onChoose={setChosen} />
                 {chosen == 'login' &&
                 <div className="auth-form-inner auth-login">
@@ -431,7 +438,10 @@ export default function LoginRegister(){
                             type="submit"
                             className="auth-cta"
                             disabled={loggingIn}
-                        >{loggingIn ? 'Logging in…' : 'Log in'}</button>
+                        >
+                            <span>{loggingIn ? 'Logging in…' : 'Log in'}</span>
+                            <span className="auth-cta-arrow" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                        </button>
                     </Form>
                     <p className="auth-switch">
                         New here?{" "}
@@ -471,7 +481,10 @@ export default function LoginRegister(){
                                     <button type="button" aria-pressed={gender === "male"} onClick={() => setGender("male")}>Male</button>
                                 </div>
                             </div>
-                            <button type="button" className="auth-cta" onClick={registerBtnClick}>Continue</button>
+                            <button type="button" className="auth-cta" onClick={registerBtnClick}>
+                                <span>Continue</span>
+                                <span className="auth-cta-arrow" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                            </button>
                             <p className="auth-switch">
                                 Already studying?{" "}
                                 <button type="button" onClick={() => setChosen("login")}>Log in</button>
@@ -541,6 +554,7 @@ export default function LoginRegister(){
                     </div>
                 </div>
                 }
+                </div>
             </div>
             <AuthStage />
         </div>
@@ -568,10 +582,13 @@ function AuthStage(){
     return(
         <aside className="auth-stage">
             <div className="auth-stage-wave" aria-hidden="true"></div>
-            <AuthLockup className="auth-brand-stage" />
+            <svg className="auth-sparkle auth-sparkle-a" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 0c.6 6.4 5 11 12 12-7 1-11.4 5.6-12 12-.6-6.4-5-11-12-12C7 11 11.4 6.4 12 0Z" /></svg>
+            <svg className="auth-sparkle auth-sparkle-b" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 0c.6 6.4 5 11 12 12-7 1-11.4 5.6-12 12-.6-6.4-5-11-12-12C7 11 11.4 6.4 12 0Z" /></svg>
+            <svg className="auth-sparkle auth-sparkle-c" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 0c.6 6.4 5 11 12 12-7 1-11.4 5.6-12 12-.6-6.4-5-11-12-12C7 11 11.4 6.4 12 0Z" /></svg>
             <div className="auth-stage-copy">
-                <h2>Get ready for a brighter study session.</h2>
-                <p>Make a stack, flip a card, and check yourself — one question at a time.</p>
+                <p className="auth-stage-eyebrow">Flashcards · AI or by hand</p>
+                <h2>Get ready for an easier study session.</h2>
+                <p>Make your own flashcards, quiz yourself, and keep going until it sticks.</p>
             </div>
             <div className="auth-cluster" aria-hidden="true">
                 <motion.article

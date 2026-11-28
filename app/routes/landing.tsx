@@ -122,8 +122,9 @@ export default function Landing(){
               </div>
 
               <div className="landing-card-stage">
-                <div className={`landing-card-shadow landing-tone-${sample.tone}`} aria-hidden="true"></div>
+                <div key={`shadow-${sample.id}`} className={`landing-card-shadow landing-tone-${sample.tone}`} aria-hidden="true"></div>
                 <button
+                  key={sample.id}
                   type="button"
                   className={`landing-flip landing-tone-${sample.tone}`}
                   data-flipped={flipped}
