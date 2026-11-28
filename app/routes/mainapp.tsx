@@ -1,6 +1,6 @@
 import type { Route } from "./+types/home";
 import notable_logo from '../images/notable_logo.png'
-import { Link, NavLink, Outlet, Form, redirect, useNavigate } from "react-router";
+import { Link, NavLink, Outlet, Form, redirect, useLocation, useNavigate } from "react-router";
 import { useState } from "react";
 import {API_URL} from '../config.js'
 import { Toast } from '../components/feedback'
@@ -47,6 +47,9 @@ export default function MainApp(){
     const [creating, setCreating] = useState(false)
     const [createError, setCreateError] = useState<string | null>(null)
     const navigate = useNavigate()
+    // The library has its own "start a blank stack" next to the generator, so the
+    // nav button only shows on the other pages.
+    const onLibrary = useLocation().pathname.replace(/\/$/, '') === '/main/mystack'
 
     // "New stack" works from any page: make a blank stack and open the editor.
     async function createStack() {
@@ -118,10 +121,11 @@ export default function MainApp(){
                 </label>
                 <div className="library-nav-links">
                     <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
-                    <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
-                        <i className="bi bi-plus-lg" aria-hidden="true"></i>
-                        New stack
-                    </button>
+                    {!onLibrary &&
+                        <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
+                            <i className="bi bi-plus-lg" aria-hidden="true"></i>
+                            New stack
+                        </button>}
                     <Form name="logout" method="POST">
                         <button type="submit" className="library-nav-link library-nav-link-ghost">Log out</button>
                     </Form>

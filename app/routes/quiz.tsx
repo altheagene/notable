@@ -3,6 +3,7 @@ import { useState, useRef, useEffect } from "react";
 import { Link, useBlocker, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
 import {AnimatePresence, motion} from 'framer-motion'
 import { ConfirmDialog } from '../components/feedback'
+import { API_URL } from '../config.js'
 import '../app.css';
 
 // ?cards=12,15 studies just those cards (e.g. the ones you missed last time).
@@ -149,6 +150,19 @@ function QuizPage(){
             const answers = answerTrack.map(answer => answer ? '1' : '0').join('')
             const seconds = Math.round((Date.now() - startedAt.current) / 1000)
             const only = isSubset ? `&cards=${cards.map(card => card.card_id).join(',')}` : ''
+            // Saved for the library ("Jump back in", last score). keepalive lets it finish
+            // while the page moves on; a failure here only means it isn't listed.
+            fetch(`${API_URL}/recordstudy`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    stack_id: stackId,
+                    correct: answerTrack.filter(Boolean).length,
+                    total: answerTrack.length,
+                    seconds
+                }),
+                keepalive: true
+            }).catch(() => {})
             navigate(`/main/quiz/results?stack=${stackId}&answers=${answers}&time=${seconds}${only}`)
         }
     }, [answerTrack])

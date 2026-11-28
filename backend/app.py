@@ -52,6 +52,10 @@ APP_URL = os.getenv('APP_URL', 'http://localhost:5173').rstrip('/')
 # Check new passwords against known breaches (Have I Been Pwned, k-anonymity: only
 # the first 5 characters of the password's SHA-1 hash leave this server).
 PWNED_CHECK = os.getenv('PWNED_CHECK', '1') != '0'
+# 'simulate' (default) keeps every email in an in-memory inbox the app can show,
+# instead of sending it. 'smtp' sends real mail through SMTP_EMAIL / SMTP_PASSWORD.
+EMAIL_MODE = os.getenv('EMAIL_MODE', 'simulate').strip().lower()
+SIMULATE_EMAIL = EMAIL_MODE != 'smtp'
 
 r = redis.Redis(
     host=os.getenv('REDIS_HOST', 'localhost'),
@@ -395,6 +399,76 @@ def rate_limited(key, limit, window_seconds) -> bool:
     return hit(key, window_seconds) > limit
 
 
+# Short-lived values (codes, sign-up tokens, cooldowns). Like the counters above,
+# they fall back to process memory while Redis is unreachable, so sign-up still
+# works on a machine without Redis. In memory they only live in this one process.
+_memory_values: dict[str, tuple[str, float]] = {}
+
+
+def _memory_get(key):
+    with _memory_lock:
+        value, expires = _memory_values.get(key, (None, 0.0))
+        if value is not None and expires <= time.time():
+            del _memory_values[key]
+            return None
+        return value
+
+
+def kv_set(key, value, ttl_seconds, only_if_new=False) -> bool:
+    """Store `value` for `ttl_seconds`. With only_if_new, False if the key already exists."""
+    if _redis_usable():
+        try:
+            return bool(r.set(key, value, ex=ttl_seconds, nx=only_if_new))
+        except redis.RedisError as e:
+            _redis_failed(e)
+    with _memory_lock:
+        current = _memory_values.get(key)
+        if only_if_new and current and current[1] > time.time():
+            return False
+        _memory_values[key] = (str(value), time.time() + ttl_seconds)
+        return True
+
+
+def kv_get(key):
+    if _redis_usable():
+        try:
+            value = r.get(key)
+            if value is not None:
+                return value
+        except redis.RedisError as e:
+            _redis_failed(e)
+    return _memory_get(key)
+
+
+def kv_delete(*keys):
+    if _redis_usable():
+        try:
+            r.delete(*keys)
+        except redis.RedisError as e:
+            _redis_failed(e)
+    with _memory_lock:
+        for key in keys:
+            _memory_values.pop(key, None)
+            _memory_counts.pop(key, None)
+
+
+def kv_take(key):
+    """Read and delete in one step, so a value can only be used once."""
+    if _redis_usable():
+        try:
+            pipe = r.pipeline()
+            pipe.get(key)
+            pipe.delete(key)
+            value = pipe.execute()[0]
+            if value is not None:
+                return value
+        except redis.RedisError as e:
+            _redis_failed(e)
+    with _memory_lock:
+        value, expires = _memory_values.pop(key, (None, 0.0))
+        return value if value is not None and expires > time.time() else None
+
+
 # ---------------------------LOGIN/REGISTER ROUTES------------------------------#
 # ==============================================================================#
 
@@ -409,11 +483,29 @@ def generate_otp():
 
 
 def store_otp(to_email, otp):
-    r.set(f'otp:{to_email}', otp, ex=OTP_TTL_SECONDS)
-    r.delete(f'otp_attempts:{to_email}')
+    kv_set(f'otp:{to_email}', otp, OTP_TTL_SECONDS)
+    kv_delete(f'otp_attempts:{to_email}')
 
 
-def send_email(to_email, subject, body):
+# Simulated inbox: the last few emails per address, newest last. Memory only.
+_outbox: dict[str, list[dict]] = {}
+OUTBOX_KEEP = 5
+
+
+def send_email(to_email, subject, body, extra=None):
+    """Send an email, or file it in the simulated inbox when EMAIL_MODE isn't 'smtp'.
+
+    `extra` carries what the simulated inbox can act on, such as a code or link.
+    """
+    if SIMULATE_EMAIL:
+        message = {'to': to_email, 'subject': subject, 'body': body, 'sent_at': int(time.time()), **(extra or {})}
+        with _memory_lock:
+            box = _outbox.setdefault(normalize_email(to_email), [])
+            box.append(message)
+            del box[:-OUTBOX_KEEP]
+        log.info('Simulated email to %s: %s', to_email, subject)
+        return
+
     my_email = require_env('SMTP_EMAIL')
     my_password = require_env('SMTP_PASSWORD')
 
@@ -433,6 +525,7 @@ def send_otp_email(to_email, otp):
         'Your Notable verification code',
         f'Your Notable verification code is {otp}. It expires in {OTP_TTL_SECONDS // 60} minutes.\n\n'
         "If you didn't try to sign up for Notable, you can ignore this email.",
+        {'kind': 'code', 'code': otp},
     )
 
 
@@ -441,8 +534,9 @@ def send_account_exists_email(to_email):
         to_email,
         'You already have a Notable account',
         'Someone, hopefully you, tried to sign up for Notable with this email address, '
-        'but it already has an account. You can log in with your username instead.\n\n'
+        'but it already has an account. You can log in with your username or this email address.\n\n'
         "If this wasn't you, you can ignore this email. Your account hasn't changed.",
+        {'kind': 'account_exists'},
     )
 
 
@@ -466,7 +560,7 @@ def register(data: dict = Body(...), ip=Depends(client_ip)):
 
     # One email per minute per address, so the endpoint can't be used to spam inboxes.
     # Applies to registered addresses too, so the reply doesn't differ.
-    if not r.set(f'otp_cooldown:{email}', 1, ex=60, nx=True):
+    if not kv_set(f'otp_cooldown:{email}', 1, 60, only_if_new=True):
         return {'success': False, 'error': 'Please wait a minute before requesting another code.'}
 
     if fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)):
@@ -485,20 +579,20 @@ def verifyemail(data: dict = Body(...)):
     email = normalize_email(data.get('email'))
     user_otp = str(data.get('code', ''))
 
-    stored_otp = r.get(f'otp:{email}')
+    stored_otp = kv_get(f'otp:{email}')
     if stored_otp is None:
         return {'success': False}
 
     if rate_limited(f'otp_attempts:{email}', OTP_MAX_ATTEMPTS, OTP_TTL_SECONDS):
         # Too many guesses: burn the code so a new one has to be requested.
-        r.delete(f'otp:{email}')
+        kv_delete(f'otp:{email}')
         return {'success': False, 'error': 'Too many attempts. Request a new code.'}
 
     if hmac.compare_digest(stored_otp, user_otp):
-        r.delete(f'otp:{email}', f'otp_attempts:{email}')
+        kv_delete(f'otp:{email}', f'otp_attempts:{email}')
         # Only whoever entered the code gets this token, and it works once.
         signup_token = secrets.token_urlsafe(32)
-        r.set(f'signup_token:{email}', _token_hash(signup_token), ex=SIGNUP_TOKEN_TTL_SECONDS)
+        kv_set(f'signup_token:{email}', _token_hash(signup_token), SIGNUP_TOKEN_TTL_SECONDS)
         return {'success': True, 'signup_token': signup_token}
     return {'success': False, 'error': "That code isn't right. Check it and try again."}
 
@@ -575,12 +669,9 @@ def create_account(data: dict = Body(...)):
     if fetch_one('SELECT user_id FROM users WHERE username = %s', (fields['username'],)):
         raise HTTPException(status_code=409, detail='That username is taken. Try another.')
 
-    # The sign-up token proves this browser entered the emailed code. GET+DEL run
-    # as one transaction, so the token can only be used once.
-    pipe = r.pipeline()
-    pipe.get(f'signup_token:{email}')
-    pipe.delete(f'signup_token:{email}')
-    expected = pipe.execute()[0]
+    # The sign-up token proves this browser entered the emailed code. It's read
+    # and deleted in one step, so it can only be used once.
+    expected = kv_take(f'signup_token:{email}')
     if not expected or not hmac.compare_digest(expected, _token_hash(given)):
         raise HTTPException(status_code=403, detail='Your email check has expired. Start sign-up again.')
 
@@ -641,7 +732,12 @@ def verify_login(data: dict = Body(...), ip=Depends(client_ip)):
     if any(count(key) >= limit for key, limit, _ in keys):
         raise HTTPException(status_code=429, detail='Too many login attempts. Try again later.')
 
-    user = fetch_one('SELECT user_id, user_password FROM users WHERE username = %s', (username,))
+    # People can log in with their username or their email address.
+    if '@' in username:
+        user = fetch_one('SELECT user_id, user_password FROM users WHERE email = %s LIMIT 1',
+                         (normalize_email(username),))
+    else:
+        user = fetch_one('SELECT user_id, user_password FROM users WHERE username = %s', (username.strip(),))
     # Always run one scrypt check, even for unknown usernames.
     ok = verify_password(user_password, user['user_password'] if user else _DUMMY_HASH) and user is not None
 
@@ -676,6 +772,7 @@ def send_reset_email(to_email, token):
         'If it was you, open this link within 30 minutes:\n\n'
         f'{APP_URL}/resetpassword?token={token}\n\n'
         "If you didn't ask, ignore this email. Your password won't change.",
+        {'kind': 'reset', 'link': f'/resetpassword?token={token}'},
     )
 
 
@@ -685,6 +782,7 @@ def send_password_changed_email(to_email):
         'Your Notable password was changed',
         'The password for your Notable account was just changed, and every device was logged out.\n\n'
         "If this wasn't you, reset your password straight away from the log-in page.",
+        {'kind': 'notice'},
     )
 
 
@@ -756,6 +854,23 @@ def reset_password(background: BackgroundTasks, data: dict = Body(...), ip=Depen
     return {'success': True}
 
 
+@app.post('/dev/outbox')
+def dev_outbox(data: dict = Body(...)):
+    """The simulated inbox for one address (or the email behind a username).
+
+    Only exists while emails are simulated; with EMAIL_MODE=smtp it's a 404.
+    """
+    if not SIMULATE_EMAIL:
+        raise HTTPException(status_code=404, detail='Not found')
+    address = str(data.get('address') or '').strip().lower()[:100]
+    if address and '@' not in address:
+        user = fetch_one('SELECT email FROM users WHERE username = %s', (address,))
+        address = normalize_email(user['email']) if user and user['email'] else ''
+    with _memory_lock:
+        messages = list(reversed(_outbox.get(address, []))) if address else []
+    return {'messages': messages}
+
+
 @app.post('/logout')
 def logout(authorization: str = Header(default='')):
     revoke_session(bearer_token(authorization))
@@ -809,7 +924,7 @@ def ask_api(data: dict = Body(...), user_id: int = Depends(current_user)):
 
 @app.post('/getstacks')
 def get_stacks(user_id: int = Depends(current_user)):
-    return fetch_all(
+    stacks = fetch_all(
         '''
         SELECT c.*, COUNT(cq.card_id) as length
         FROM card_stack c
@@ -819,6 +934,55 @@ def get_stacks(user_id: int = Depends(current_user)):
         ''',
         (user_id,)
     )
+    # The latest finished study session per stack, for "Jump back in" and sorting.
+    latest = fetch_all(
+        '''
+        SELECT s.stack_id, s.correct, s.total,
+               TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', s.finished_at) AS finished_at
+        FROM study_sessions s
+        JOIN (
+            SELECT stack_id, MAX(session_id) AS session_id
+            FROM study_sessions WHERE user_id = %s GROUP BY stack_id
+        ) newest ON newest.session_id = s.session_id
+        ''',
+        (user_id,)
+    )
+    by_stack = {row['stack_id']: row for row in latest}
+    for stack in stacks:
+        last = by_stack.get(stack['stack_id'])
+        stack['last_studied'] = int(last['finished_at']) if last else None
+        stack['last_correct'] = last['correct'] if last else None
+        stack['last_total'] = last['total'] if last else None
+    return stacks
+
+
+@app.post('/me')
+def me(user_id: int = Depends(current_user)):
+    """What the app shows about the person who's logged in."""
+    user = fetch_one('SELECT first_name, username FROM users WHERE user_id = %s', (user_id,))
+    if not user:
+        raise HTTPException(status_code=401, detail='Not logged in')
+    return {'first_name': user['first_name'] or '', 'username': user['username']}
+
+
+@app.post('/recordstudy')
+def record_study(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Saves one finished quiz, so the library can show what was studied and how it went."""
+    stack_id = required(data, 'stack_id')
+    try:
+        correct = int(data.get('correct'))
+        total = int(data.get('total'))
+        seconds = int(data.get('seconds') or 0)
+    except (TypeError, ValueError):
+        bad_request('Send whole numbers for correct, total and seconds.')
+    if not (0 < total <= 10_000 and 0 <= correct <= total and 0 <= seconds <= 86_400):
+        bad_request('Those study numbers are out of range.')
+    require_stack(stack_id, user_id)
+    execute(
+        'INSERT INTO study_sessions (user_id, stack_id, correct, total, seconds) VALUES (%s, %s, %s, %s, %s)',
+        (user_id, stack_id, correct, total, seconds)
+    )
+    return {'success': True}
 
 
 @app.post('/deletestack')
@@ -835,6 +999,7 @@ def delete_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
         cur.execute('SELECT image FROM card_stack_questions WHERE stack_id = %s AND image IS NOT NULL', (stack_id,))
         images = [row['image'] for row in cur.fetchall()]
         # Cards go with it via ON DELETE CASCADE (see run_schema_updates).
+        cur.execute('DELETE FROM study_sessions WHERE stack_id = %s', (stack_id,))
         cur.execute('DELETE FROM card_stack WHERE stack_id = %s', (stack_id,))
     delete_media(stack['cover_image'], *images)
     return True
@@ -1254,6 +1419,23 @@ def run_schema_updates():
             KEY user_sessions_user (user_id),
             KEY user_sessions_expires (expires_at),
             CONSTRAINT user_sessions_user_fk FOREIGN KEY (user_id)
+                REFERENCES users (user_id) ON DELETE CASCADE
+        )
+        '''
+    )
+
+    execute(
+        '''
+        CREATE TABLE IF NOT EXISTS study_sessions (
+            session_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL,
+            stack_id INT NOT NULL,
+            correct INT NOT NULL,
+            total INT NOT NULL,
+            seconds INT NOT NULL DEFAULT 0,
+            finished_at DATETIME NOT NULL DEFAULT (UTC_TIMESTAMP()),
+            KEY study_sessions_user_stack (user_id, stack_id),
+            CONSTRAINT study_sessions_user_fk FOREIGN KEY (user_id)
                 REFERENCES users (user_id) ON DELETE CASCADE
         )
         '''

@@ -2,6 +2,7 @@ import type { Route } from "./+types/resetpassword";
 import { Form, Link, useActionData, useNavigate, useNavigation, useSearchParams } from "react-router";
 import { useEffect, useState } from "react";
 import { AuthLockup, AuthStage } from "../components/authLayout";
+import { SimulatedInbox } from "../components/simulatedInbox";
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -15,7 +16,7 @@ export function headers(){
   return {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 }
 
-type ActionResult = { sent?: boolean, done?: boolean, error?: string }
+type ActionResult = { sent?: boolean, done?: boolean, error?: string, identifier?: string, since?: number }
 
 const SERVER_TROUBLE = "Something went wrong on our side. Please try again in a moment."
 
@@ -35,12 +36,13 @@ export async function action({request} : Route.ActionArgs): Promise<ActionResult
   if (intent === 'request') {
     const identifier = String(form.get('identifier') ?? '').trim()
     if (!identifier) return {error: 'Enter your username or email.'}
+    const since = Math.floor(Date.now() / 1000)
     const response = await callBackend(`${BACKEND_URL}/forgot_password`, {
       method: 'POST',
       headers: backendHeaders(request),
       body: JSON.stringify({identifier})
     })
-    if (response?.ok) return {sent: true}
+    if (response?.ok) return {sent: true, identifier, since}
     if (response?.status === 400) {
       const result = await response.json().catch(() => ({}))
       if (typeof result.detail === 'string') return {error: result.detail}
@@ -161,6 +163,7 @@ export default function ResetPassword(){
                 If an account matches what you entered, we've emailed it a reset link.
                 The link works once and expires in 30 minutes.
               </p>
+              <SimulatedInbox address={result.identifier ?? ''} since={result.since ?? 0} />
               <p className="auth-switch">
                 Remembered it? <Link to="/loginregister?type=login">Log in</Link>
               </p>
@@ -192,7 +195,7 @@ export default function ResetPassword(){
           )}
         </div>
       </div>
-      <AuthStage />
+      <AuthStage mode="reset" />
     </div>
   )
 }

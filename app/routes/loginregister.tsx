@@ -2,6 +2,7 @@ import type { Route } from "./+types/home";
 import { Link, redirect, Form, type ActionFunctionArgs, useActionData, useNavigation, useSearchParams } from "react-router";
 import { useState, useEffect, useRef, type InputHTMLAttributes, type ReactNode } from "react";
 import { AuthLockup, AuthStage } from "../components/authLayout";
+import { SimulatedInbox } from "../components/simulatedInbox";
 import {API_URL} from '../config.js'
 
 
@@ -55,7 +56,7 @@ export async function action({request} : ActionFunctionArgs){
 
         const result = await response.json()
         if (!result['correct_password']){
-            return {error: 'Incorrect username or password.'}
+            return {error: "That username, email or password isn't right."}
         }
 
         return createUserSession({
@@ -96,7 +97,15 @@ function problem(result: ApiResult, fallback: string){
 type DetailsField = 'email' | 'firstName' | 'lastName' | 'birthday'
 type Busy = 'send' | 'resend' | 'verify' | 'create' | null
 
-const STEPS = ['details', 'code', 'account'] as const
+const STEPS = ['Your email', 'Confirm it’s you', 'Your account'] as const
+
+/** Mirrors the server's rule: no username, email name or "notable" inside the password. */
+function personalWordIn(password: string, username: string, email: string){
+    const lowered = password.toLowerCase()
+    return [username, email.split('@')[0], 'notable']
+        .map(w => w.toLowerCase())
+        .some(w => w.length >= 4 && lowered.includes(w))
+}
 
 export default function LoginRegister(){
     const [params] = useSearchParams();
@@ -106,7 +115,7 @@ export default function LoginRegister(){
     const loginResult = useActionData<{error?: string} | null>()
     const navigation = useNavigation()
     const loggingIn = navigation.state !== 'idle' && navigation.formData?.get('_action') === 'login'
-    const [chosen, setChosen] = useState(location || 'login');
+    const [chosen, setChosen] = useState(location === 'signup' ? 'signup' : 'login');
 
     useEffect(() => {
         if (location === 'login' || location === 'signup') {
@@ -120,12 +129,14 @@ export default function LoginRegister(){
 
     // Sign-up
     const [step, setStep] = useState(0)
+    const [direction, setDirection] = useState<'forward' | 'back'>('forward')
     const [busy, setBusy] = useState<Busy>(null)
     const [stepError, setStepError] = useState<string | null>(null)
     const [stepNotice, setStepNotice] = useState<string | null>(null)
     const [fieldErrors, setFieldErrors] = useState<Partial<Record<DetailsField, string>>>({})
+    const [details, setDetails] = useState<Record<DetailsField, string>>({email: '', firstName: '', lastName: '', birthday: ''})
     const [sentTo, setSentTo] = useState('')
-    const [gender, setGender] = useState('')
+    const [codeSentAt, setCodeSentAt] = useState(0)
     const [code, setCode] = useState<string[]>(Array(6).fill(''))
     const [signupToken, setSignupToken] = useState('')
     const [myUsername, setMyUsername] = useState('')
@@ -141,64 +152,79 @@ export default function LoginRegister(){
         birthday: useRef<HTMLInputElement>(null),
     }
     const codeInputRefs = useRef<HTMLInputElement[]>([]);
-    const registerPanel = useRef<HTMLDivElement>(null);
     const stepHeadings = useRef<(HTMLHeadingElement | null)[]>([])
+    const firstRender = useRef(true)
 
     // ---------------------------- step navigation ---------------------------- //
 
     function goToStep(next: number){
+        setDirection(next < step ? 'back' : 'forward')
         setStep(next)
         setStepError(null)
         setStepNotice(null)
-        const panel = registerPanel.current
-        panel?.scrollTo({left: next * panel.offsetWidth, behavior: 'smooth'})
     }
 
-    // Move focus to the new step so keyboard and screen-reader users land in it.
+    // Move focus into the new step so keyboard and screen-reader users land in it.
     useEffect(() => {
+        if (firstRender.current) { firstRender.current = false; return }
         if (chosen !== 'signup') return
         if (step === 1) codeInputRefs.current[0]?.focus({preventScroll: true})
-        else if (step > 0) stepHeadings.current[step]?.focus({preventScroll: true})
+        else stepHeadings.current[step]?.focus({preventScroll: true})
     }, [step])
 
-    useEffect(() => {
+    function switchTo(next: 'login' | 'signup'){
+        setChosen(next)
         setStep(0)
+        setDirection('forward')
         setStepError(null)
         setStepNotice(null)
-        registerPanel.current?.scrollTo({left: 0})
-    }, [chosen])
+        if (next === 'signup') setNotice(null)
+    }
 
-    // ------------------------------- step 1 -------------------------------- //
+    // ------------------------------ field checks ------------------------------ //
 
-    function clearFieldError(field: DetailsField){
+    function editDetail(field: DetailsField, value: string){
+        setDetails(prev => ({...prev, [field]: value}))
         if (fieldErrors[field]) setFieldErrors(prev => ({...prev, [field]: undefined}))
     }
 
-    function checkDetails(){
-        const value = (field: DetailsField) => fields[field].current?.value.trim() ?? ''
+    /** Checks the given fields, shows a message under each bad one and focuses the first. */
+    function checkDetails(which: DetailsField[]){
+        const value = (field: DetailsField) => details[field].trim()
         const errors: Partial<Record<DetailsField, string>> = {}
 
-        if (!value('email')) errors.email = 'Enter your email address.'
-        else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value('email'))) errors.email = 'That email address doesn\'t look right. Check for typos.'
-        if (!value('firstName')) errors.firstName = 'Enter your first name.'
-        if (!value('lastName')) errors.lastName = 'Enter your last name.'
-        if (!value('birthday')) errors.birthday = 'Enter your birthdate.'
-        else {
-            const born = new Date(value('birthday'))
-            if (isNaN(born.getTime()) || born > new Date() || born.getFullYear() < 1900) errors.birthday = 'Enter a real birthdate.'
+        if (which.includes('email')) {
+            if (!value('email')) errors.email = 'Enter your email address.'
+            else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value('email'))) errors.email = 'That email address doesn\'t look right. Check for typos.'
+        }
+        if (which.includes('firstName') && !value('firstName')) errors.firstName = 'Enter your first name.'
+        if (which.includes('lastName') && !value('lastName')) errors.lastName = 'Enter your last name.'
+        if (which.includes('birthday')) {
+            if (!value('birthday')) errors.birthday = 'Enter your birthdate.'
+            else {
+                const born = new Date(value('birthday'))
+                if (isNaN(born.getTime()) || born > new Date() || born.getFullYear() < 1900) errors.birthday = 'Enter a real birthdate.'
+            }
         }
 
-        setFieldErrors(errors)
-        const first = (['email', 'firstName', 'lastName', 'birthday'] as DetailsField[]).find(f => errors[f])
+        setFieldErrors(prev => {
+            const next = {...prev}
+            which.forEach(f => { next[f] = errors[f] })
+            return next
+        })
+        const first = which.find(f => errors[f])
         if (first) fields[first].current?.focus()
         return !first
     }
 
+    // ------------------------------- step 1 -------------------------------- //
+
     async function sendCode(){
         setStepError(null)
-        if (!checkDetails() || busy) return
+        if (!checkDetails(['email']) || busy) return
 
-        const address = fields.email.current!.value.trim()
+        const address = details.email.trim()
+        const startedAt = Math.floor(Date.now() / 1000)
         setBusy('send')
         // The backend answers the same way whether or not the address already has
         // an account (it emails the owner instead), so sign-up can't reveal who's registered.
@@ -207,6 +233,7 @@ export default function LoginRegister(){
 
         if (result.ok && result.data.success){
             setSentTo(address)
+            setCodeSentAt(startedAt)
             setCode(Array(6).fill(''))
             goToStep(1)
         } else {
@@ -237,10 +264,12 @@ export default function LoginRegister(){
         setStepError(null)
         setStepNotice(null)
         setBusy('resend')
+        const startedAt = Math.floor(Date.now() / 1000)
         const result = await postJSON('/register', {email: sentTo})
         setBusy(null)
         if (result.ok && result.data.success) {
             setCode(Array(6).fill(''))
+            setCodeSentAt(startedAt)
             setStepNotice(`We sent a new code to ${sentTo}.`)
             codeInputRefs.current[0]?.focus()
         } else {
@@ -301,9 +330,14 @@ export default function LoginRegister(){
         return () => { cancelled = true; clearTimeout(timer) }
     }, [myUsername])
 
+    const passLongEnough = initialPass.length >= 8
+    const passPersonal = initialPass.length > 0 && personalWordIn(initialPass, myUsername, sentTo)
+    const passMatches = finalPass.length > 0 && initialPass === finalPass
+
     async function createAccount(){
         if (busy) return
         setStepError(null)
+        if (!checkDetails(['firstName', 'lastName', 'birthday'])) return
         if (!myUsername) {
             setStepError('Choose a username.')
             return
@@ -312,21 +346,24 @@ export default function LoginRegister(){
             setStepError(usernameNote ?? 'Wait a moment while we check your username.')
             return
         }
-        if (initialPass.length < 8) {
+        if (!passLongEnough) {
             setStepError('Use at least 8 characters for your password.')
             return
         }
-        if (initialPass !== finalPass) {
+        if (passPersonal) {
+            setStepError("Don't use your username, email or “notable” in your password.")
+            return
+        }
+        if (!passMatches) {
             setStepError("The two passwords don't match.")
             return
         }
 
         setBusy('create')
         const result = await postJSON('/createaccount', {
-            birthday: fields.birthday.current?.value,
-            firstName: fields.firstName.current?.value.trim(),
-            lastName: fields.lastName.current?.value.trim(),
-            gender,
+            birthday: details.birthday,
+            firstName: details.firstName.trim(),
+            lastName: details.lastName.trim(),
             email: sentTo,
             username: myUsername,
             user_password: finalPass,
@@ -335,8 +372,8 @@ export default function LoginRegister(){
         setBusy(null)
 
         if (result.ok) {
-            setNotice('Your account is ready. Log in with your new username.')
-            setChosen('login')
+            setNotice('Your account is ready. Log in with your username or email.')
+            switchTo('login')
             return
         }
         setStepError(problem(result, "We couldn't create your account. Please try again."))
@@ -344,7 +381,7 @@ export default function LoginRegister(){
 
     // -------------------------------- render ---------------------------------- //
 
-    const stepMessage = (index: number) => step === index && (
+    const stepMessage = (
         <>
             {stepNotice &&
                 <p className="auth-notice" role="status">
@@ -364,10 +401,11 @@ export default function LoginRegister(){
             <input
                 {...props}
                 ref={fields[field]}
+                value={details[field]}
                 aria-required="true"
                 aria-invalid={fieldErrors[field] ? true : undefined}
                 aria-describedby={fieldErrors[field] ? `${field}-error` : undefined}
-                onChange={() => clearFieldError(field)}
+                onChange={(e) => editDetail(field, e.target.value)}
             />
             {fieldErrors[field] &&
                 <span id={`${field}-error`} className="auth-field-error">
@@ -386,22 +424,24 @@ export default function LoginRegister(){
         </>
     )
 
+    const backButton = (to: number) => (
+        <button type="button" className="auth-back" onClick={() => goToStep(to)}>
+            <i className="bi bi-arrow-left" aria-hidden="true"></i>
+            Back
+        </button>
+    )
+
     return(
         <div className="auth-shell">
             <div className="auth-form-col">
                 <header className="auth-top">
                     <AuthLockup />
-                    <Link to="/" className="auth-home">
-                        <i className="bi bi-arrow-left" aria-hidden="true"></i>
-                        Home
-                    </Link>
                 </header>
                 <div className="auth-body">
-                <AuthTabs chosen={chosen} onChoose={setChosen} />
-                {chosen == 'login' &&
+                {chosen === 'login' &&
                 <div className="auth-form-inner auth-login">
                     <h1 className="auth-title">Welcome back</h1>
-                    <p className="auth-lede">Pick up your stacks and keep studying.</p>
+                    <p className="auth-lede">Log in to pick up where you left off.</p>
                     {notice &&
                         <p className="auth-notice" role="status">
                             <i className="bi bi-check-circle" aria-hidden="true"></i>
@@ -409,12 +449,15 @@ export default function LoginRegister(){
                         </p>}
                     <Form method="POST" className="auth-login-form">
                         <label className="auth-field" htmlFor="login-username">
-                            <span className="auth-label">Username</span>
+                            <span className="auth-label">Username or email</span>
                             <input
                                 type="text"
                                 id="login-username"
                                 name="username"
                                 autoComplete="username"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                maxLength={100}
                                 required
                             />
                         </label>
@@ -454,179 +497,210 @@ export default function LoginRegister(){
                         </button>
                     </Form>
                     <p className="auth-switch">
-                        New here?{" "}
-                        <button type="button" onClick={() => setChosen("signup")}>Create an account</button>
+                        New to Notable?{" "}
+                        <button type="button" onClick={() => switchTo("signup")}>Create an account</button>
                     </p>
                 </div>
                 }
 
-                {chosen == 'signup' &&
-                <div className="auth-signup flex snap-x snap-mandatory no-scrollbar" ref={registerPanel}>
-                    {/* Only the current step can be reached by keyboard or screen reader. */}
-                    <div className="register-panel min-w-full snap-center" inert={step !== 0} aria-hidden={step !== 0}>
-                        <form className="auth-form-inner" noValidate onSubmit={(e) => { e.preventDefault(); sendCode() }}>
-                            <p className="auth-step" aria-hidden="true">Step 1 of {STEPS.length}</p>
-                            <h1 className="auth-title">Create your space</h1>
-                            <p className="auth-lede">A few details, then your first stack.</p>
-                            <label className="auth-field" htmlFor="email">
-                                <span className="auth-label">Email {requiredIcon}</span>
-                                {detailsInput('email', {type: 'email', id: 'email', name: 'email', autoComplete: 'email', inputMode: 'email', maxLength: 100})}
-                            </label>
-                            <div className="auth-name-row">
-                                <label className="auth-field" htmlFor="firstName">
-                                    <span className="auth-label">First name {requiredIcon}</span>
-                                    {detailsInput('firstName', {type: 'text', id: 'firstName', name: 'first_name', autoComplete: 'given-name', maxLength: 100})}
-                                </label>
-                                <label className="auth-field" htmlFor="lastName">
-                                    <span className="auth-label">Last name {requiredIcon}</span>
-                                    {detailsInput('lastName', {type: 'text', id: 'lastName', name: 'last_name', autoComplete: 'family-name', maxLength: 100})}
-                                </label>
-                            </div>
-                            <label className="auth-field" htmlFor="birthday">
-                                <span className="auth-label">Birthdate {requiredIcon}</span>
-                                {detailsInput('birthday', {type: 'date', id: 'birthday', autoComplete: 'bday', min: '1900-01-01', max: new Date().toISOString().slice(0, 10)})}
-                            </label>
-                            <div className="auth-field" role="group" aria-labelledby="gender-label">
-                                <span id="gender-label" className="auth-label">Gender <span className="auth-optional">(optional)</span></span>
-                                <div className="auth-choice">
-                                    <button type="button" aria-pressed={gender === "female"} onClick={() => setGender(g => g === "female" ? "" : "female")}>Female</button>
-                                    <button type="button" aria-pressed={gender === "male"} onClick={() => setGender(g => g === "male" ? "" : "male")}>Male</button>
-                                </div>
-                            </div>
-                            {stepMessage(0)}
-                            <button type="submit" className="auth-cta" disabled={busy === 'send'}>
-                                {ctaLabel('Continue', 'Sending code…', busy === 'send')}
-                            </button>
-                            <p className="auth-switch">
-                                Already studying?{" "}
-                                <button type="button" onClick={() => setChosen("login")}>Log in</button>
-                            </p>
-                        </form>
-                    </div>
+                {chosen === 'signup' && <>
+                <StepProgress step={step} names={STEPS} />
+                {/* Only the current step is on the page; the key replays the slide-in. */}
+                <div key={step} className="auth-step-panel" data-direction={direction}>
+                    {step === 0 &&
+                    <form className="auth-form-inner" noValidate onSubmit={(e) => { e.preventDefault(); sendCode() }}>
+                        <h1 className="auth-title" tabIndex={-1} ref={el => { stepHeadings.current[0] = el }}>Create your account</h1>
+                        <p className="auth-lede">Start with your email. We'll send a code to check it's yours.</p>
+                        <label className="auth-field" htmlFor="email">
+                            <span className="auth-label">Email</span>
+                            {detailsInput('email', {type: 'email', id: 'email', name: 'email', autoComplete: 'email', inputMode: 'email', maxLength: 100})}
+                        </label>
+                        {stepMessage}
+                        <button type="submit" className="auth-cta" disabled={busy === 'send'}>
+                            {ctaLabel('Send code', 'Sending code…', busy === 'send')}
+                        </button>
+                        <p className="auth-switch">
+                            Already have an account?{" "}
+                            <button type="button" onClick={() => switchTo("login")}>Log in</button>
+                        </p>
+                    </form>}
 
-                    <div className="register-panel min-w-full snap-center" inert={step !== 1} aria-hidden={step !== 1}>
-                        <form className="auth-form-inner" noValidate onSubmit={(e) => { e.preventDefault(); verifyCode() }}>
-                            <button type="button" className="auth-back" onClick={() => goToStep(0)}>
-                                <i className="bi bi-arrow-left" aria-hidden="true"></i>
-                                Back
-                            </button>
-                            <p className="auth-step" aria-hidden="true">Step 2 of {STEPS.length}</p>
-                            <h1 className="auth-title" tabIndex={-1} ref={el => { stepHeadings.current[1] = el }}>Check your inbox</h1>
-                            <p className="auth-lede" id="code-help">Enter the 6-digit code we sent to {sentTo || "your email"}. It expires in 5 minutes.</p>
-                            <div className="auth-otp-row" role="group" aria-label="6-digit code" aria-describedby="code-help">
-                                {code.map((digit, index) => (
-                                    <input
-                                        key={index}
-                                        ref={(el) => { codeInputRefs.current[index] = el! }}
-                                        value={digit}
-                                        onChange={(e) => editCode(e.target.value, index)}
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Backspace' && !digit && index > 0) codeInputRefs.current[index - 1]?.focus()
-                                        }}
-                                        aria-label={`Digit ${index + 1}`}
-                                        aria-invalid={step === 1 && stepError ? true : undefined}
-                                        type="text"
-                                        inputMode="numeric"
-                                        autoComplete={index === 0 ? "one-time-code" : "off"}
-                                        className="auth-otp"
-                                    />
-                                ))}
-                            </div>
-                            <p className="auth-switch" style={{textAlign: "center"}}>
-                                Didn't get it?{" "}
-                                <button type="button" className="auth-resend" onClick={resendCode} disabled={busy === 'resend'}>
-                                    {busy === 'resend' ? 'Sending…' : 'Resend code'}
-                                </button>
-                            </p>
-                            {stepMessage(1)}
-                            <button type="submit" className="auth-cta" disabled={busy === 'verify'}>
-                                {ctaLabel('Verify email', 'Checking…', busy === 'verify')}
-                            </button>
-                        </form>
-                    </div>
-
-                    <div className="register-panel min-w-full snap-center" inert={step !== 2} aria-hidden={step !== 2}>
-                        <form className="auth-form-inner" noValidate onSubmit={(e) => { e.preventDefault(); createAccount() }}>
-                            <button type="button" className="auth-back" onClick={() => goToStep(1)}>
-                                <i className="bi bi-arrow-left" aria-hidden="true"></i>
-                                Back
-                            </button>
-                            <p className="auth-step" aria-hidden="true">Step 3 of {STEPS.length}</p>
-                            <h1 className="auth-title" tabIndex={-1} ref={el => { stepHeadings.current[2] = el }}>Name your desk</h1>
-                            <p className="auth-lede">This is how you will sign back in.</p>
-                            <label className="auth-field" htmlFor="username">
-                                <span className="auth-label">Username {requiredIcon}</span>
+                    {step === 1 &&
+                    <form className="auth-form-inner" noValidate onSubmit={(e) => { e.preventDefault(); verifyCode() }}>
+                        {backButton(0)}
+                        <h1 className="auth-title" tabIndex={-1} ref={el => { stepHeadings.current[1] = el }}>Check your email</h1>
+                        <p className="auth-lede" id="code-help">Enter the 6-digit code we sent to <strong>{sentTo || "your email"}</strong>. It expires in 5 minutes.</p>
+                        <div className="auth-otp-row" role="group" aria-label="6-digit code" aria-describedby="code-help">
+                            {code.map((digit, index) => (
                                 <input
+                                    key={index}
+                                    ref={(el) => { codeInputRefs.current[index] = el! }}
+                                    value={digit}
+                                    onChange={(e) => editCode(e.target.value, index)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Backspace' && !digit && index > 0) codeInputRefs.current[index - 1]?.focus()
+                                    }}
+                                    aria-label={`Digit ${index + 1}`}
+                                    aria-invalid={stepError ? true : undefined}
                                     type="text"
-                                    id="username"
-                                    autoComplete="username"
-                                    autoCapitalize="none"
-                                    spellCheck={false}
-                                    maxLength={30}
-                                    aria-required="true"
-                                    aria-invalid={usernameNote ? true : undefined}
-                                    aria-describedby="username-note"
-                                    onChange={(e) => setMyUsername(e.target.value.trim().toLowerCase())}
+                                    inputMode="numeric"
+                                    autoComplete={index === 0 ? "one-time-code" : "off"}
+                                    className="auth-otp"
                                 />
-                                <span id="username-note" aria-live="polite" className={`auth-hint ${usernameNote ? 'auth-hint-bad' : validUsername ? 'auth-hint-good' : ''}`}>
-                                    {usernameNote ?? (validUsername ? 'Nice, that one is free.' : 'Lowercase letters, numbers, dots and underscores.')}
-                                </span>
+                            ))}
+                        </div>
+                        <p className="auth-switch" style={{textAlign: "center"}}>
+                            Didn't get it? Check spam, or{" "}
+                            <button type="button" className="auth-resend" onClick={resendCode} disabled={busy === 'resend'}>
+                                {busy === 'resend' ? 'sending…' : 'send a new code'}
+                            </button>
+                        </p>
+                        {stepMessage}
+                        <button type="submit" className="auth-cta" disabled={busy === 'verify'}>
+                            {ctaLabel('Verify email', 'Checking…', busy === 'verify')}
+                        </button>
+                        <SimulatedInbox
+                            address={sentTo}
+                            since={codeSentAt}
+                            onUseCode={(sent) => {
+                                setCode(sent.slice(0, 6).split(''))
+                                setStepError(null)
+                                codeInputRefs.current[5]?.focus()
+                            }}
+                        />
+                    </form>}
+
+                    {step === 2 &&
+                    <form className="auth-form-inner" noValidate onSubmit={(e) => { e.preventDefault(); createAccount() }}>
+                        {backButton(1)}
+                        <h1 className="auth-title" tabIndex={-1} ref={el => { stepHeadings.current[2] = el }}>Finish your account</h1>
+                        <p className="auth-lede">Your name, birthdate, and how you'll log in.</p>
+                        <div className="auth-name-row">
+                            <label className="auth-field" htmlFor="firstName">
+                                <span className="auth-label">First name {requiredIcon}</span>
+                                {detailsInput('firstName', {type: 'text', id: 'firstName', name: 'first_name', autoComplete: 'given-name', maxLength: 100})}
                             </label>
-                            <label className="auth-field" htmlFor="password">
-                                <span className="auth-label">Password {requiredIcon}</span>
-                                <div className="auth-pass-wrap">
-                                    <input
-                                        type={showSignupPass ? "text" : "password"}
-                                        id="password"
-                                        autoComplete="new-password"
-                                        maxLength={128}
-                                        aria-required="true"
-                                        aria-describedby="password-note"
-                                        onChange={(e) => setInitialPass(e.target.value)}
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowSignupPass((prev) => !prev)}
-                                        aria-label={showSignupPass ? "Hide password" : "Show password"}
-                                    >
-                                        <i className={showSignupPass ? "bi bi-eye-slash" : "bi bi-eye"}></i>
-                                    </button>
-                                </div>
-                                <span id="password-note" className="auth-hint">At least 8 characters. A few random words make a strong, easy-to-remember password.</span>
+                            <label className="auth-field" htmlFor="lastName">
+                                <span className="auth-label">Last name {requiredIcon}</span>
+                                {detailsInput('lastName', {type: 'text', id: 'lastName', name: 'last_name', autoComplete: 'family-name', maxLength: 100})}
                             </label>
-                            <label className="auth-field" htmlFor="confirm-password">
-                                <span className="auth-label">Confirm password {requiredIcon}</span>
+                        </div>
+                        <label className="auth-field" htmlFor="birthday">
+                            <span className="auth-label">Birthdate {requiredIcon}</span>
+                            {detailsInput('birthday', {type: 'date', id: 'birthday', autoComplete: 'bday', min: '1900-01-01', max: new Date().toISOString().slice(0, 10)})}
+                        </label>
+                        <label className="auth-field" htmlFor="username">
+                            <span className="auth-label">Username {requiredIcon}</span>
+                            <input
+                                type="text"
+                                id="username"
+                                value={myUsername}
+                                autoComplete="username"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                maxLength={30}
+                                aria-required="true"
+                                aria-invalid={usernameNote ? true : undefined}
+                                aria-describedby="username-note"
+                                onChange={(e) => setMyUsername(e.target.value.trim().toLowerCase())}
+                            />
+                            <span id="username-note" aria-live="polite" className={`auth-hint ${usernameNote ? 'auth-hint-bad' : validUsername ? 'auth-hint-good' : ''}`}>
+                                {usernameNote ?? (validUsername ? 'Nice, that one is free.' : 'Lowercase letters, numbers, dots and underscores.')}
+                            </span>
+                        </label>
+                        <label className="auth-field" htmlFor="password">
+                            <span className="auth-label">Password {requiredIcon}</span>
+                            <div className="auth-pass-wrap">
                                 <input
                                     type={showSignupPass ? "text" : "password"}
-                                    id="confirm-password"
+                                    id="password"
+                                    value={initialPass}
                                     autoComplete="new-password"
                                     maxLength={128}
                                     aria-required="true"
-                                    onChange={(e) => setFinalPass(e.target.value)}
+                                    aria-describedby="password-rules"
+                                    onChange={(e) => setInitialPass(e.target.value)}
                                 />
-                                {finalPass && initialPass !== finalPass &&
-                                    <span className="auth-hint auth-hint-bad" aria-live="polite">The passwords don't match yet.</span>}
-                            </label>
-                            {stepMessage(2)}
-                            <button type="submit" className="auth-cta" disabled={busy === 'create'}>
-                                {ctaLabel('Create account', 'Creating account…', busy === 'create')}
-                            </button>
-                        </form>
-                    </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowSignupPass((prev) => !prev)}
+                                    aria-label={showSignupPass ? "Hide password" : "Show password"}
+                                >
+                                    <i className={showSignupPass ? "bi bi-eye-slash" : "bi bi-eye"}></i>
+                                </button>
+                            </div>
+                        </label>
+                        <label className="auth-field" htmlFor="confirm-password">
+                            <span className="auth-label">Confirm password {requiredIcon}</span>
+                            <input
+                                type={showSignupPass ? "text" : "password"}
+                                id="confirm-password"
+                                value={finalPass}
+                                autoComplete="new-password"
+                                maxLength={128}
+                                aria-required="true"
+                                aria-describedby="password-rules"
+                                onChange={(e) => setFinalPass(e.target.value)}
+                            />
+                        </label>
+                        <ul id="password-rules" className="auth-rules" aria-label="Password rules">
+                            <Rule state={!initialPass ? 'todo' : passLongEnough ? 'ok' : 'bad'}>At least 8 characters</Rule>
+                            <Rule state={!initialPass ? 'todo' : passPersonal ? 'bad' : 'ok'}>Doesn't include your username, email or “notable”</Rule>
+                            <Rule state={!finalPass ? 'todo' : passMatches ? 'ok' : 'bad'}>Both passwords match</Rule>
+                        </ul>
+                        {stepMessage}
+                        <button type="submit" className="auth-cta" disabled={busy === 'create'}>
+                            {ctaLabel('Create account', 'Creating account…', busy === 'create')}
+                        </button>
+                    </form>}
                 </div>
-                }
+                </>}
                 </div>
             </div>
-            <AuthStage />
+            <AuthStage
+                mode={chosen === 'signup' ? 'signup' : 'login'}
+                step={step}
+                email={step === 0 ? details.email.trim() : sentTo}
+                firstName={details.firstName.trim()}
+                username={myUsername}
+            />
         </div>
     )
 }
 
-function AuthTabs({chosen, onChoose}: {chosen: string | null, onChoose: (next: string) => void}){
-    return(
-        <div className="auth-tabs" role="tablist" aria-label="Account">
-            <button type="button" role="tab" aria-current={chosen === "login" ? "page" : undefined} onClick={() => onChoose("login")}>Log in</button>
-            <button type="button" role="tab" aria-current={chosen === "signup" ? "page" : undefined} onClick={() => onChoose("signup")}>Sign up</button>
+/** One line of the password checklist. */
+function Rule({state, children}: {state: 'todo' | 'ok' | 'bad', children: ReactNode}){
+    const icon = state === 'ok' ? 'bi-check-circle-fill' : state === 'bad' ? 'bi-x-circle-fill' : 'bi-circle'
+    const said = state === 'ok' ? 'Done: ' : state === 'bad' ? 'Not yet: ' : ''
+    return (
+        <li className="auth-rule" data-state={state}>
+            <i className={`bi ${icon}`} aria-hidden="true"></i>
+            <span><span className="sr-only">{said}</span>{children}</span>
+        </li>
+    )
+}
+
+/** "Step 1 of 3 · Your email" over three equal segments; the current one fills in. */
+function StepProgress({step, names}: {step: number, names: readonly string[]}){
+    return (
+        <div className="auth-progress">
+            <p className="auth-progress-label" id="signup-progress-label">
+                <strong>Step {step + 1} of {names.length}</strong>
+                <span aria-hidden="true"> · </span>
+                <span>{names[step]}</span>
+            </p>
+            <div
+                className="auth-progress-track"
+                role="progressbar"
+                aria-labelledby="signup-progress-label"
+                aria-valuemin={1}
+                aria-valuemax={names.length}
+                aria-valuenow={step + 1}
+            >
+                {names.map((name, i) => (
+                    <span key={name} data-state={i < step ? 'done' : i === step ? 'current' : 'todo'}></span>
+                ))}
+            </div>
         </div>
     )
 }
