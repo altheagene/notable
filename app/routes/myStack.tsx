@@ -2,8 +2,7 @@ import type { Route } from "./+types/home";
 import { useState, useRef, useEffect, type FormEvent, type ReactNode, type DragEvent } from "react"
 import { Link, useLoaderData, useNavigate, useOutletContext, useSearchParams } from "react-router"
 import {API_URL, LIMITS} from '../config.js'
-import Generate from '../components/generating'
-import { NotesGenerator, type DraftCard } from '../components/notesGenerator'
+import { AiGenerator, type AiSource, type DraftCard } from '../components/aiGenerator'
 
 
 export async function loader({request} : Route.LoaderArgs){
@@ -168,10 +167,11 @@ export default function MyFlashcards(){
     const [stacks, setStacks] = useState<Stack[]>()
     const [loadError, setLoadError] = useState(false)
     const [dialog, setDialog] = useState<Dialog | null>(null)
-    const [notesOpen, setNotesOpen] = useState(false)
+    // "Create with AI" dialog: open on the topic or notes tab, optionally with a topic filled in.
+    const [ai, setAi] = useState<{source: AiSource, topic: string, key: number} | null>(null)
+    const openAi = (source: AiSource, topic = '') => setAi({source, topic, key: Date.now()})
     const [sample, setSample] = useState<'idle' | 'working' | 'failed'>('idle')
     const aiPromptRef = useRef<HTMLInputElement>(null)
-    const [isGenerating, setIsGenerating] = useState<boolean>(false)
     const [generateError, setGenerateError] = useState<string | null>(null)
     const [openMenuId, setOpenMenuId] = useState<number | null>(null)
     const [sort, setSort] = useState<Sort>('studied')
@@ -325,37 +325,18 @@ export default function MyFlashcards(){
         }
     }
 
-    async function generateAIStack(event?: FormEvent<HTMLFormElement>, topic?: string){
+    // The hero box (and the starter topics) open the setup sheet with the topic filled in.
+    function startAiStack(event?: FormEvent<HTMLFormElement>, topic?: string){
         event?.preventDefault()
         const input = aiPromptRef.current
-        if (!input) return
-        if (topic) input.value = topic
-        const prompt = input.value
-
-        if(prompt.trim().length <= 0){
+        const value = (topic ?? input?.value ?? '').trim()
+        if (!value) {
             setGenerateError("Type a topic first, like “photosynthesis”.")
-            input.focus()
-            return;
+            input?.focus()
+            return
         }
         setGenerateError(null)
-        setIsGenerating(true)
-        try {
-            const result = await post('/api/ai', {prompt: prompt})
-            // AI text can run long; trim it to what the database stores.
-            const cards = result.response.cards.map((card: {question: string, answer: string}) => ({
-                question: String(card.question ?? '').slice(0, LIMITS.cardText),
-                answer: String(card.answer ?? '').slice(0, LIMITS.cardText)
-            }));
-            const stack_title = String(result.response.stackTitle ?? '').slice(0, LIMITS.title);
-            const stack_description = String(result.response.stackDescription ?? '').slice(0, LIMITS.description);
-
-            await createWithCards(stack_title, stack_description, cards)
-        } catch (err) {
-            setGenerateError(err instanceof Error
-                ? err.message
-                : "Couldn't generate that stack. Please try again.")
-            setIsGenerating(false)
-        }
+        openAi('topic', value)
     }
 
     // ---- drag a stack onto a folder to move it (the ⋮ menu does the same by keyboard) ----
@@ -544,9 +525,14 @@ export default function MyFlashcards(){
 
     return(
         <div className="lib">
-            {isGenerating && <Generate />}
-            {notesOpen &&
-                <NotesGenerator onClose={() => setNotesOpen(false)} onCreate={createWithCards} />}
+            {ai &&
+                <AiGenerator
+                    key={ai.key}
+                    initialSource={ai.source}
+                    initialTopic={ai.topic}
+                    onClose={() => setAi(null)}
+                    onCreate={createWithCards}
+                />}
             {renderDialog()}
 
             <header className="lib-hero">
@@ -559,7 +545,7 @@ export default function MyFlashcards(){
                         {firstName ? <>Hi {firstName}, what are we </> : <>What are we </>}
                         <span className="lib-highlight">studying</span> today?
                     </h1>
-                    <form className="lib-generator" onSubmit={generateAIStack}>
+                    <form className="lib-generator" onSubmit={startAiStack}>
                         <label htmlFor="library-topic" className="sr-only">Topic to generate a stack about</label>
                         <i className="bi bi-stars lib-generator-icon" aria-hidden="true"></i>
                         <input
@@ -583,7 +569,7 @@ export default function MyFlashcards(){
                           </p>
                         : <p id="library-generate-hint" className="lib-hero-alt">
                             AI writes the cards for you. Have notes?{" "}
-                            <button type="button" onClick={() => setNotesOpen(true)}>Make cards from your notes</button>
+                            <button type="button" onClick={() => openAi('notes')}>Make cards from your notes</button>
                             {" "}· or{" "}
                             <button type="button" onClick={createNewStack}>start a blank stack</button>
                           </p>}
@@ -679,7 +665,7 @@ export default function MyFlashcards(){
                                     key={starter.topic}
                                     type="button"
                                     className={`lib-starter lib-tone-${starter.tone}`}
-                                    onClick={() => generateAIStack(undefined, starter.topic)}
+                                    onClick={() => startAiStack(undefined, starter.topic)}
                                 >
                                     <i className={`bi ${starter.icon}`} aria-hidden="true"></i>
                                     <span>{starter.topic}</span>
@@ -689,7 +675,7 @@ export default function MyFlashcards(){
                         </div>
                         <p className="lib-start-foot">
                             Have notes already?{" "}
-                            <button type="button" className="lib-start-notes" onClick={() => setNotesOpen(true)}>Make cards from your notes</button>
+                            <button type="button" className="lib-start-notes" onClick={() => openAi('notes')}>Make cards from your notes</button>
                         </p>
                     </section>}
 
