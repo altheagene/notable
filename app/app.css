@@ -3829,14 +3829,17 @@ button.library-tile {
   max-height: 31rem;
 }
 
+/* Real cards under the top one: cream faces with the stack's colour band,
+   each a little smaller and dimmer so the pile reads at a glance. */
 .quiz-deck-layer {
   position: absolute;
   bottom: 1.5rem;
   border-radius: 1.4rem;
-  background: var(--deck);
+  background: #fffdf6;
+  box-shadow: inset 0 0.45rem 0 var(--deck), 0 10px 24px rgba(0, 0, 0, 0.28);
 }
-.quiz-deck-layer-1 { top: 0.5rem; left: 3%; right: 3%; opacity: 0.55; }
-.quiz-deck-layer-2 { top: 0; left: 6.5%; right: 6.5%; opacity: 0.28; }
+.quiz-deck-layer-1 { top: 0.45rem; left: 3%; right: 3%; filter: brightness(0.9); }
+.quiz-deck-layer-2 { top: -0.05rem; left: 6%; right: 6%; filter: brightness(0.78); }
 
 .quiz-card {
   position: absolute;

@@ -83,18 +83,23 @@ function writeFlag(key: string) {
 
 // How the current card leaves and the next one arrives. Passed through
 // AnimatePresence's `custom`, so the leaving card uses the latest direction.
+// The cards sit in a deck: the top card is pushed off (it stays above the deck
+// while it goes) and the card shown next rises out of the deck underneath.
+// Nothing slides in from the side.
 type Motion = {mode: 'test' | 'review', fling: number, enter: number, exit: number}
 const cardVariants = {
-    enter: (m: Motion) => m.mode === 'test'
-        ? {opacity: 0, scale: 0.96, y: 26, x: 0, rotate: 0}
-        : {opacity: 0, x: m.enter, y: 0, scale: 1, rotate: 0},
-    center: (m: Motion) => ({
-        opacity: 1, scale: 1, y: 0, x: 0, rotate: 0,
-        transition: m.mode === 'test' ? {type: 'spring' as const, stiffness: 240, damping: 22} : {duration: 0.3}
-    }),
-    exit: (m: Motion) => m.mode === 'test'
-        ? {x: m.fling, opacity: 0, rotate: m.fling > 0 ? 9 : -9, scale: 0.92, transition: {duration: 0.35}}
-        : {x: m.exit, opacity: 0, transition: {duration: 0.3}}
+    enter: {opacity: 1, scale: 0.94, y: -10, x: 0, rotate: 0, zIndex: 1},
+    center: {
+        opacity: 1, scale: 1, y: 0, x: 0, rotate: 0, zIndex: 1,
+        transition: {type: 'spring' as const, stiffness: 260, damping: 26}
+    },
+    exit: (m: Motion) => {
+        const x = m.mode === 'test' ? m.fling : m.exit
+        return {
+            x, zIndex: 3, opacity: 0, rotate: x > 0 ? 8 : -8, scale: 0.96,
+            transition: {duration: 0.38, ease: [0.4, 0, 0.6, 1] as const, opacity: {duration: 0.38, ease: 'easeIn' as const}}
+        }
+    }
 }
 
 function QuizPage(){
@@ -173,9 +178,16 @@ function QuizPage(){
         if (currentCard < cards.length - 1) showCard(currentCard + 1)
     }
 
-    function nextClick(){
+    // The card is pushed away from what moved it: the → button / key sends it
+    // off to the right, ← to the left. A swipe throws it the way the finger went.
+    function push(toward: 'left' | 'right') {
+        const exit = toward === 'right' ? 400 : -400
+        setMotionState(m => ({...m, mode: 'review', exit, enter: -exit}))
+    }
+
+    function nextClick(toward: 'left' | 'right' = 'right'){
         if (currentCard < cards.length - 1){
-            setMotionState(m => ({...m, mode: 'review', exit: -400, enter: 400}))
+            push(toward)
             showCard(currentCard + 1)
             return
         }
@@ -183,9 +195,9 @@ function QuizPage(){
         setPhase('done')
     }
 
-    function prevClick(){
+    function prevClick(toward: 'left' | 'right' = 'left'){
         if (currentCard > 0){
-            setMotionState(m => ({...m, mode: 'review', exit: 400, enter: -400}))
+            push(toward)
             showCard(currentCard - 1)
         }
     }
@@ -217,9 +229,9 @@ function QuizPage(){
         if (track) {
             answerClick(direction === 'right' ? 'correct' : 'incorrect')
         } else if (direction === 'left') {
-            nextClick()
+            nextClick('left')
         } else {
-            prevClick()
+            prevClick('right')
         }
     }
 
@@ -363,7 +375,8 @@ function QuizPage(){
     }
 
     const isLast = currentCard === cards.length - 1
-    const remainingBehind = Math.min(2, cards.length - currentCard - 1)
+    // Test mode shows the cards still to go; review keeps the whole deck under the card.
+    const remainingBehind = Math.min(2, track ? cards.length - currentCard - 1 : cards.length - 1)
 
     return(
         <div className="quiz-page" style={{'--deck': deckColor} as React.CSSProperties}>
@@ -514,7 +527,7 @@ function QuizPage(){
                         <button
                             type="button"
                             className="quiz-btn quiz-btn-step"
-                            onClick={prevClick}
+                            onClick={() => prevClick()}
                             disabled={currentCard === 0}
                             aria-label="Previous card"
                             title="Previous (←)">
@@ -527,7 +540,7 @@ function QuizPage(){
                         <button
                             type="button"
                             className="quiz-btn quiz-btn-step"
-                            onClick={nextClick}
+                            onClick={() => nextClick()}
                             aria-label={isLast ? "Finish" : "Next card"}
                             title={isLast ? "Finish (→)" : "Next (→)"}>
                             <i className={`bi ${isLast ? 'bi-flag' : 'bi-arrow-right'}`} aria-hidden="true"></i>
