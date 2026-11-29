@@ -6231,7 +6231,7 @@ button.library-tile {
 .ng-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0.5rem; }
 .ng-actions-sticky {
   position: sticky;
-  bottom: -1.4rem;
+  bottom: 0;
   margin: 0 -1.4rem -1.4rem;
   padding: 0.9rem 1.4rem 1.2rem;
   background: rgba(255, 255, 255, 0.96);
@@ -6345,7 +6345,7 @@ button.library-tile {
   .ng-size { grid-template-columns: auto 1fr; align-items: baseline; gap: 0.5rem; }
   .ng-row, .ng-sides { grid-template-columns: minmax(0, 1fr); }
   .ng-actions .ng-btn { flex: 1; }
-  .ng-actions-sticky { bottom: -1rem; margin: 0 -1rem -1rem; padding: 0.8rem 1rem 1rem; }
+  .ng-actions-sticky { margin: 0 -1rem -1rem; padding: 0.8rem 1rem 1rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
