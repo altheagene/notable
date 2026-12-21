@@ -19,7 +19,7 @@ for _ in $(seq 1 90); do
 done
 
 cd /app
-PORT="${PORT:-10000}" node node_modules/@react-router/serve/bin.cjs ./build/server/index.js &
+PORT="${PORT:-10000}" node server.mjs &
 web=$!
 
 trap 'kill "$api" "$web" 2>/dev/null' TERM INT

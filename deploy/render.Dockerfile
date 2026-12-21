@@ -28,6 +28,8 @@ COPY backend/ backend/
 COPY package.json ./
 COPY --from=web-build /app/node_modules node_modules
 COPY --from=web-build /app/build build
+COPY server.mjs server.mjs
+COPY public public
 COPY deploy/start.sh start.sh
 
 RUN useradd --create-home notable && mkdir -p /data/media && chown notable /data/media

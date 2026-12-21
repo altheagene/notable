@@ -23,6 +23,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY --from=production-dependencies-env /app/node_modules /app/node_modules
 COPY --from=build-env /app/build /app/build
+COPY server.mjs ./
+COPY public ./public
 USER node
 EXPOSE 3000
 # react-router-serve listens on PORT (3000 unless the host sets another).
