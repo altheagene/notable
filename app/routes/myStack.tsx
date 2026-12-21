@@ -173,6 +173,11 @@ export default function MyFlashcards(){
     const [sample, setSample] = useState<'idle' | 'working' | 'failed'>('idle')
     const aiPromptRef = useRef<HTMLInputElement>(null)
     const [generateError, setGenerateError] = useState<string | null>(null)
+    // Set after the page loads so the date is in the visitor's own time zone (the server may be in another).
+    const [today, setToday] = useState<string | null>(null)
+    useEffect(() => {
+        setToday(new Date().toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'}))
+    }, [])
     const [openMenuId, setOpenMenuId] = useState<number | null>(null)
     const [sort, setSort] = useState<Sort>('studied')
     const [dropTarget, setDropTarget] = useState<string | null>(null)
@@ -535,16 +540,25 @@ export default function MyFlashcards(){
                 />}
             {renderDialog()}
 
-            <header className="lib-hero">
-                <Sparkle className="lib-sparkle-a" />
-                <Sparkle className="lib-sparkle-b" />
-                <Sparkle className="lib-sparkle-c" />
-                <div className="lib-hero-inner">
-                    <p className="lib-eyebrow">Your study desk</p>
-                    <h1>
-                        {firstName ? <>Hi {firstName}, what are we </> : <>What are we </>}
-                        <span className="lib-highlight">studying</span> today?
-                    </h1>
+            <header className="lib-desk-head">
+                <div className="lib-desk-inner">
+                    <div className="lib-greeting">
+                        <div>
+                            <p className="lib-date">{today ?? '\u00a0'}</p>
+                            <h1>{firstName ? `Hi ${firstName}` : 'Welcome back'}</h1>
+                        </div>
+                        {review && !isNewLibrary &&
+                            <ul className="lib-status" aria-label="At a glance">
+                                <li className={review.streak > 0 ? 'lib-status-hot' : ''}>
+                                    <i className="bi bi-fire" aria-hidden="true"></i>
+                                    {review.streak > 0 ? `${review.streak}-day streak` : 'No streak yet'}
+                                </li>
+                                <li className={review.due > 0 ? 'lib-status-due' : 'lib-status-clear'}>
+                                    <i className={`bi ${review.due > 0 ? 'bi-calendar2-check' : 'bi-check2-circle'}`} aria-hidden="true"></i>
+                                    {review.due > 0 ? `${review.due} due today` : review.scheduled > 0 ? 'All caught up' : 'Nothing due'}
+                                </li>
+                            </ul>}
+                    </div>
                     <form className="lib-generator" onSubmit={startAiStack}>
                         <label htmlFor="library-topic" className="sr-only">Topic to generate a stack about</label>
                         <i className="bi bi-stars lib-generator-icon" aria-hidden="true"></i>
@@ -559,7 +573,6 @@ export default function MyFlashcards(){
                         />
                         <button type="submit">
                             <span>Generate</span>
-                            <span className="lib-chip" aria-hidden="true"><i className="bi bi-arrow-up-right"></i></span>
                         </button>
                     </form>
                     {generateError
@@ -568,13 +581,11 @@ export default function MyFlashcards(){
                             {generateError}
                           </p>
                         : <p id="library-generate-hint" className="lib-hero-alt">
-                            AI writes the cards for you. Have notes?{" "}
-                            <button type="button" onClick={() => openAi('notes')}>Make cards from your notes</button>
-                            {" "}· or{" "}
-                            <button type="button" onClick={createNewStack}>start a blank stack</button>
+                            AI writes a stack for you, or{" "}
+                            <button type="button" onClick={() => openAi('notes')}><i className="bi bi-file-earmark-text" aria-hidden="true"></i>use your notes</button>
+                            <button type="button" onClick={createNewStack}><i className="bi bi-plus-lg" aria-hidden="true"></i>start a blank stack</button>
                           </p>}
                 </div>
-                <div className="lib-wave" aria-hidden="true"></div>
             </header>
 
             <main className="lib-main">
@@ -586,9 +597,10 @@ export default function MyFlashcards(){
                     </p>}
 
                 {review && !query && !isNewLibrary && stacks !== undefined &&
-                    <TodayStrip review={review} />}
-                {review && !query && !isNewLibrary && stacks !== undefined &&
-                    <DuePanel review={review} />}
+                    <div className="lib-desk">
+                        <DuePanel review={review} />
+                        <TodayStrip review={review} />
+                    </div>}
 
                 {recent.length > 0 && !query &&
                     <section className="lib-panel" aria-labelledby="lib-recent-heading">
