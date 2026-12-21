@@ -281,7 +281,7 @@ function QuizPage(){
         currentLocation.pathname + currentLocation.search !== nextLocation.pathname + nextLocation.search
     )
 
-    // Keyboard: Space/Enter flips; in tracked mode ← marks wrong, → marks right,
+    // Keyboard: Space/Enter/↑/↓ flips; in tracked mode ← marks wrong, → marks right,
     // Backspace undoes; otherwise ← / → move between cards. ? lists the keys.
     const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {})
     keyHandler.current = (event: KeyboardEvent) => {
@@ -316,6 +316,10 @@ function QuizPage(){
         } else if ((event.key === ' ' || event.key === 'Enter') && !onControl) {
             event.preventDefault()
             flipIt()
+        } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            // Up/down flip from anywhere, focused button or not; no page scroll.
+            event.preventDefault()
+            if (!event.repeat) flipIt()
         } else if (event.key === 'ArrowLeft') {
             event.preventDefault()
             track ? answerClick('incorrect') : prevClick()
@@ -748,7 +752,7 @@ function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, fromStack = fa
                 data-card-face
                 role="button"
                 tabIndex={isFlipped ? -1 : 0}
-                aria-label="Question. Press Space to show the answer."
+                aria-label="Question. Press Space or the up or down arrow to show the answer."
                 aria-hidden={isFlipped}
                 onClick={flip}
                 className="quiz-face backface-hidden">
@@ -772,7 +776,7 @@ function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, fromStack = fa
                 data-card-face
                 role="button"
                 tabIndex={isFlipped ? 0 : -1}
-                aria-label="Answer. Press Space to show the question."
+                aria-label="Answer. Press Space or the up or down arrow to show the question."
                 aria-hidden={!isFlipped}
                 onClick={flip}
                 className="quiz-face quiz-face-answer backface-hidden rotate-y-180">
@@ -810,7 +814,7 @@ function ShortcutsSheet({test, onClose}: {test: boolean, onClose: () => void}) {
         if (dialog && !dialog.open) dialog.showModal()
     }, [])
     const rows: [string[], string][] = [
-        [['Space'], 'Flip the card'],
+        [['Space', '↑', '↓'], 'Flip the card'],
         ...(test
             ? [[['→'], 'Got it'], [['←'], 'Still learning'], [['Backspace'], 'Undo the last mark']] as [string[], string][]
             : [[['←', '→'], 'Previous / next card']] as [string[], string][]),
