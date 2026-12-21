@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
-import { API_URL, LIMITS } from "../config.js";
+import { API_URL, LIMITS } from "../config";
 
-export type DraftCard = {question: string, answer: string}
+export type DraftCard = {question: string, answer: string, card_type?: 'basic' | 'choice' | 'truefalse', wrong_answers?: string[]}
 export type AiSource = 'topic' | 'notes'
 type Open = 'edit' | 'study'
 
 const MAX_NOTES = 20_000
 const MAX_FILE_BYTES = 1_000_000
+const MAX_PDF_BYTES = 8 * 1024 * 1024
 const SETUP_KEY = 'notable.ai.setup'
 const SECONDS_PER_CARD = 8 // rough study time, for "about N min to study"
 
@@ -32,6 +33,8 @@ const STYLES = [
     {id: 'qa', label: 'question-and-answer', long: 'Question & answer'},
     {id: 'term', label: 'term-and-definition', long: 'Term & definition'},
     {id: 'cloze', label: 'fill-in-the-blank', long: 'Fill in the blank'},
+    {id: 'choice', label: 'multiple-choice', long: 'Multiple choice'},
+    {id: 'truefalse', label: 'true-or-false', long: 'True or false'},
 ] as const
 const DETAILS = [
     {id: 'short', long: 'Short answers'},
@@ -56,15 +59,19 @@ function languageOf(topic: string) {
 }
 
 // Built-in examples for the sample card (no AI call, so it updates instantly).
-const SAMPLES: Record<string, {front: string, back: string}> = {
+const SAMPLES: Record<string, {front: string, back: string, wrong?: string[]}> = {
     qa: {front: 'What molecule does the Calvin cycle produce?', back: 'G3P, which the plant turns into glucose'},
     term: {front: 'Calvin cycle', back: 'The light-independent reactions that fix CO₂ into sugar'},
     cloze: {front: 'The Calvin cycle takes place in the _____.', back: 'stroma'},
+    choice: {front: 'Where does the Calvin cycle take place?', back: 'Stroma', wrong: ['Thylakoid membrane', 'Mitochondria', 'Nucleus']},
+    truefalse: {front: 'The Calvin cycle needs light directly.', back: 'False'},
 }
-const BEGINNER_SAMPLES: Record<string, {front: string, back: string}> = {
+const BEGINNER_SAMPLES: Record<string, {front: string, back: string, wrong?: string[]}> = {
     qa: {front: 'Where in a leaf does a plant make its food?', back: 'In tiny parts called chloroplasts'},
     term: {front: 'Chlorophyll', back: 'The green stuff in leaves that soaks up sunlight'},
     cloze: {front: 'Plants make food using sunlight, water and _____.', back: 'carbon dioxide'},
+    choice: {front: 'What gas do plants take in to make food?', back: 'Carbon dioxide', wrong: ['Oxygen', 'Nitrogen', 'Helium']},
+    truefalse: {front: 'Plants make their own food.', back: 'True'},
 }
 
 // "Good morning" in a few languages, so a language topic gets a matching example.
@@ -174,6 +181,7 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
     const [topic, setTopic] = useState(initialTopic)
     const [notes, setNotes] = useState('')
     const [fileName, setFileName] = useState<string | null>(null)
+    const [readingPdf, setReadingPdf] = useState<string | null>(null)
     const [setup, setSetup] = useState<Setup>(DEFAULT_SETUP)
     const [usual, setUsual] = useState(false)
     const [picking, setPicking] = useState<Choice | null>(null)
@@ -185,6 +193,8 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
     const [error, setError] = useState<string | null>(null)
     const [saving, setSaving] = useState<Open | null>(null)
     const [elapsed, setElapsed] = useState(0)
+    // Cards that have arrived so far while the AI is still writing.
+    const [written, setWritten] = useState<DraftCard[]>([])
 
     useEffect(() => {
         const loaded = loadSetup()
@@ -242,8 +252,13 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
         event.target.value = ''
         if (!file) return
         setError(null)
-        if (!/\.(txt|md|markdown)$/i.test(file.name) && !file.type.startsWith('text/')) {
-            setError('That file type isn’t supported yet. Use a .txt or .md file, or paste the text.')
+        const isPdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf'
+        if (!isPdf && !/\.(txt|md|markdown)$/i.test(file.name) && !file.type.startsWith('text/')) {
+            setError('That file type isn’t supported yet. Use a PDF, .txt or .md file, or paste the text.')
+            return
+        }
+        if (isPdf) {
+            await loadPdf(file)
             return
         }
         if (file.size > MAX_FILE_BYTES) {
@@ -259,6 +274,39 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
         setFileName(file.name)
         if (text.length > MAX_NOTES) {
             setError(`Only the first ${MAX_NOTES.toLocaleString()} characters were loaded. Make another stack for the rest.`)
+        }
+    }
+
+    /** PDFs are read on the server (text only; the file isn't kept). */
+    async function loadPdf(file: File) {
+        if (file.size > MAX_PDF_BYTES) {
+            setError('That PDF is over 8 MB. Try a smaller one, or paste the part you need.')
+            return
+        }
+        setReadingPdf(file.name)
+        try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader()
+                reader.onload = () => resolve(String(reader.result).replace(/^data:[^;]*;/, 'data:application/pdf;'))
+                reader.onerror = () => reject(reader.error)
+                reader.readAsDataURL(file)
+            })
+            const response = await fetch(`${API_URL}/notes/pdf`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({file: dataUrl}),
+            })
+            const result = await response.json().catch(() => null)
+            if (!response.ok) throw new Error(typeof result?.detail === 'string' ? result.detail : 'We couldn’t read that PDF.')
+            setNotes(String(result.text))
+            setFileName(file.name)
+            if (result.truncated) {
+                setError(`That PDF is long, so only the first part was loaded (${MAX_NOTES.toLocaleString()} characters). Make another stack for the rest.`)
+            }
+        } catch (err) {
+            setError(err instanceof Error && err.message !== 'Failed to fetch' ? err.message : 'We couldn’t reach Notable. Check your connection and try again.')
+        } finally {
+            setReadingPdf(null)
         }
     }
 
@@ -294,25 +342,59 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
             avoid: setup.avoid.trim(),
             ...(source === 'topic' ? {prompt: topic.trim()} : {notes}),
         }
+        setWritten([])
+        const cards: DraftCard[] = []
+        let stackTitle = ''
+        let stackDescription = ''
+        let stoppedEarly: string | null = null
         try {
-            const response = await fetch(`${API_URL}${source === 'topic' ? '/api/ai' : '/ai/notes'}`, {
+            // Cards stream in one JSON line at a time, so they can appear as they're written.
+            const response = await fetch(`${API_URL}/ai/stream`, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(body),
                 signal: controller.signal,
             })
-            const result = await response.json().catch(() => null)
-            if (!response.ok) {
+            if (!response.ok || !response.body) {
+                const result = await response.json().catch(() => null)
                 throw new Error(typeof result?.detail === 'string' ? result.detail : 'We couldn’t write those cards. Try again.')
             }
-            const stack = source === 'topic' ? result?.response : result
-            const cards: DraftCard[] = Array.isArray(stack?.cards) ? stack.cards : []
+            const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+            let buffer = ''
+            reading: while (true) {
+                const {value, done} = await reader.read()
+                if (done) break
+                buffer += value
+                const lines = buffer.split('\n')
+                buffer = lines.pop() ?? ''
+                for (const line of lines) {
+                    if (!line.trim()) continue
+                    const event = JSON.parse(line)
+                    if (event.type === 'meta') {
+                        stackTitle = String(event.stackTitle ?? '')
+                    } else if (event.type === 'card') {
+                        cards.push(event.card)
+                        setWritten([...cards])
+                    } else if (event.type === 'done') {
+                        stackTitle = String(event.stackTitle || stackTitle)
+                        stackDescription = String(event.stackDescription ?? '')
+                        break reading
+                    } else if (event.type === 'error') {
+                        if (!cards.length) throw new Error(String(event.detail ?? 'We couldn’t write those cards. Try again.'))
+                        stoppedEarly = String(event.detail ?? '')
+                        break reading
+                    }
+                }
+            }
             if (!cards.length) throw new Error('The AI didn’t return any cards. Try again, or change the setup.')
-            setTitle(String(stack.stackTitle ?? '').slice(0, LIMITS.title))
-            setDescription(String(stack.stackDescription ?? '').slice(0, LIMITS.description))
+            setTitle(stackTitle.slice(0, LIMITS.title))
+            setDescription(stackDescription.slice(0, LIMITS.description))
+            if (stoppedEarly) setError(`${stoppedEarly} It wrote ${cards.length} ${cards.length === 1 ? 'card' : 'cards'}.`)
             setDrafts(cards.map((card, index) => ({
                 question: String(card.question ?? ''),
                 answer: String(card.answer ?? ''),
+                card_type: card.card_type === 'choice' || card.card_type === 'truefalse' ? card.card_type : 'basic',
+                wrong_answers: Array.isArray(card.wrong_answers) ? card.wrong_answers.map(String) : [],
                 id: index,
                 keep: true,
             })))
@@ -349,7 +431,12 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
             await onCreate(
                 title.trim() || (subject ? subject.slice(0, LIMITS.title) : 'From my notes'),
                 description.trim(),
-                kept.map(d => ({question: d.question.trim().slice(0, LIMITS.cardText), answer: d.answer.trim().slice(0, LIMITS.cardText)})),
+                kept.map(d => ({
+                    question: d.question.trim().slice(0, LIMITS.cardText),
+                    answer: d.answer.trim().slice(0, LIMITS.cardText),
+                    card_type: d.card_type ?? 'basic',
+                    wrong_answers: d.card_type === 'choice' ? d.wrong_answers : [],
+                })),
                 open,
             )
         } catch (err) {
@@ -543,6 +630,7 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
             {step === 'working' &&
                 <Working
                     headingId={headingId}
+                    written={written}
                     count={setup.count}
                     subject={subject}
                     summary={summary}
@@ -599,11 +687,12 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
                     <div className="ng-field">
                         <div className="ng-label-row">
                             <label htmlFor={`${headingId}-notes`}>Your notes</label>
-                            <button type="button" className="ng-file" onClick={() => fileInput.current?.click()}>
-                                <i className="bi bi-file-earmark-text" aria-hidden="true"></i>
-                                {fileName ? 'Load another file' : 'Load a .txt or .md file'}
+                            <button type="button" className="ng-file" onClick={() => fileInput.current?.click()} disabled={!!readingPdf}>
+                                {readingPdf
+                                    ? <><span className="ng-file-spin" aria-hidden="true"></span>Reading {readingPdf}…</>
+                                    : <><i className="bi bi-file-earmark-text" aria-hidden="true"></i>{fileName ? 'Load another file' : 'Load a PDF, .txt or .md file'}</>}
                             </button>
-                            <input ref={fileInput} type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" hidden onChange={loadFile} />
+                            <input ref={fileInput} type="file" accept=".pdf,.txt,.md,.markdown,application/pdf,text/plain,text/markdown" hidden onChange={loadFile} />
                         </div>
                         <textarea
                             ref={notesField}
@@ -756,6 +845,12 @@ export function AiGenerator({initialSource = 'topic', initialTopic = '', onClose
                                     onChange={(e) => update(draft.id, {answer: e.target.value})}
                                     disabled={!draft.keep}
                                 />
+                                {draft.card_type === 'choice' && !!draft.wrong_answers?.length &&
+                                    <p className="ng-draft-extra">
+                                        <span>Multiple choice. Wrong answers:</span> {draft.wrong_answers.join(' · ')}
+                                    </p>}
+                                {draft.card_type === 'truefalse' &&
+                                    <p className="ng-draft-extra"><span>True or false</span></p>}
                             </div>
                         </li>
                     ))}
@@ -785,10 +880,10 @@ function SampleCard({styles, level, detailed, language, direction}: {
 }) {
     const style = styles[0] ?? 'qa'
     const word = language ? GOOD_MORNING[language.toLowerCase()] : undefined
-    const sample = word
+    const sample: {front: string, back: string, wrong?: string[]} = word
         ? (direction === 'english_front' ? {front: 'Good morning', back: word} : {front: word, back: 'Good morning'})
         : (level === 'beginner' ? BEGINNER_SAMPLES : SAMPLES)[style]
-    const back = detailed && style !== 'cloze' && !word
+    const back = detailed && !['cloze', 'choice', 'truefalse'].includes(style) && !word
         ? `${sample.back}. ${level === 'beginner' ? 'The plant then uses that food to grow.' : 'It needs ATP and NADPH from the light reactions.'}`
         : sample.back
     // Open beside the sentence on wide screens; folded to one line on phones.
@@ -809,6 +904,8 @@ function SampleCard({styles, level, detailed, language, direction}: {
                 <div className="ng-sample-front">
                     <span className="ng-sample-side">Front</span>
                     {sample.front}
+                    {sample.wrong && <span className="ng-sample-options">{[sample.back, ...sample.wrong].sort().join(' · ')}</span>}
+                    {style === 'truefalse' && !word && <span className="ng-sample-options">True · False</span>}
                 </div>
                 <div className="ng-sample-back">
                     <span className="ng-sample-side">Back</span>
@@ -821,8 +918,9 @@ function SampleCard({styles, level, detailed, language, direction}: {
 }
 
 /** The full-screen "writing your cards" view: what's being made, the steps, a tip, and Cancel. */
-function Working({headingId, count, subject, summary, elapsed, cancelRef, onCancel}: {
+function Working({headingId, written, count, subject, summary, elapsed, cancelRef, onCancel}: {
     headingId: string
+    written: DraftCard[]
     count: number
     subject: string | null
     summary: string[]
@@ -832,7 +930,8 @@ function Working({headingId, count, subject, summary, elapsed, cancelRef, onCanc
 }) {
     const stage = STAGES.reduce((current, s, index) => elapsed >= s.at ? index : current, 0)
     const tip = TIPS[Math.floor(elapsed / 6000) % TIPS.length]
-    const slow = elapsed >= SLOW_AFTER_MS
+    const slow = elapsed >= SLOW_AFTER_MS && written.length === 0
+    const latest = written.slice(-4).map((card, index, list) => ({card, number: written.length - list.length + index + 1})).reverse()
 
     return (
         <div className="ng-work">
@@ -854,6 +953,25 @@ function Working({headingId, count, subject, summary, elapsed, cancelRef, onCanc
                     {summary.map(item => <li key={item}>{item}</li>)}
                 </ul>}
 
+            {written.length > 0 ? <>
+                <div className="ng-feed-progress" role="progressbar" aria-label="Cards written"
+                    aria-valuemin={0} aria-valuemax={count} aria-valuenow={Math.min(written.length, count)}>
+                    <span style={{width: `${Math.min(100, written.length / count * 100)}%`}}></span>
+                </div>
+                <p className="ng-feed-count" aria-live="polite">
+                    <b>{written.length}</b> of about {count} written
+                </p>
+                <ol className="ng-feed" aria-label="Latest cards">
+                    {latest.map(({card, number}) => (
+                        <li key={number}>
+                            <span className="ng-feed-num">{number}</span>
+                            <span className="ng-feed-front">{card.question}</span>
+                            {card.card_type && card.card_type !== 'basic' &&
+                                <span className="ng-feed-type">{card.card_type === 'choice' ? 'Multiple choice' : 'True or false'}</span>}
+                        </li>
+                    ))}
+                </ol>
+            </> :
             <ol className="ng-stages" aria-label="Progress">
                 {STAGES.map((s, index) => (
                     <li key={s.label} data-state={index < stage ? 'done' : index === stage ? 'now' : 'next'}>
@@ -864,9 +982,9 @@ function Working({headingId, count, subject, summary, elapsed, cancelRef, onCanc
                         {index === stage && <span className="sr-only"> (in progress)</span>}
                     </li>
                 ))}
-            </ol>
+            </ol>}
 
-            <p className="ng-work-tip" key={tip}><i className="bi bi-lightbulb" aria-hidden="true"></i>{tip}</p>
+            {written.length === 0 && <p className="ng-work-tip" key={tip}><i className="bi bi-lightbulb" aria-hidden="true"></i>{tip}</p>}
             {slow && <p className="ng-work-slow" role="status">Taking longer than usual. You can keep waiting or cancel.</p>}
 
             <button ref={cancelRef} type="button" className="ng-work-cancel" onClick={onCancel}>

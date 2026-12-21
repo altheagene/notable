@@ -1,0 +1,296 @@
+[
+  {
+    "title": "How memory works",
+    "description": "The study tricks Notable is built on.",
+    "bg_color": "#E4DCF7",
+    "border_color": "#9C88D6",
+    "tags": [],
+    "cards": [
+      [
+        "What is the forgetting curve?",
+        "How fast we forget new information when we don’t review it. Most is lost in the first day or two."
+      ],
+      [
+        "Who first measured the forgetting curve?",
+        "Hermann Ebbinghaus, in the 1880s."
+      ],
+      [
+        "What is spaced repetition?",
+        "Reviewing material at growing intervals, just before you would forget it."
+      ],
+      [
+        "What is active recall?",
+        "Pulling the answer out of your memory instead of rereading it."
+      ],
+      [
+        "What is the testing effect?",
+        "Retrieving information from memory strengthens it more than studying it again."
+      ],
+      [
+        "What is interleaving?",
+        "Mixing different topics or problem types in one study session."
+      ],
+      [
+        "Does cramming work for long-term memory?",
+        "Not well. The same hours spread over several days are remembered much longer."
+      ],
+      [
+        "How does sleep help you learn?",
+        "Sleep helps consolidate what you learned that day into long-term memory."
+      ],
+      [
+        "What is the Feynman technique?",
+        "Explaining a topic in simple words as if teaching it, to find the gaps in what you know."
+      ],
+      [
+        "What is elaboration?",
+        "Connecting new information to things you already know by asking how and why."
+      ]
+    ]
+  },
+  {
+    "title": "Photosynthesis",
+    "description": "How plants turn light into food.",
+    "bg_color": "#C8F0E4",
+    "border_color": "#5DBF9F",
+    "tags": [],
+    "cards": [
+      [
+        "What is photosynthesis?",
+        "The process plants, algae and some bacteria use to turn light energy into chemical energy stored in glucose."
+      ],
+      [
+        "Where in the cell does photosynthesis happen?",
+        "In the chloroplasts."
+      ],
+      [
+        "What pigment absorbs light for photosynthesis?",
+        "Chlorophyll."
+      ],
+      [
+        "What are the inputs of photosynthesis?",
+        "Carbon dioxide, water and light energy."
+      ],
+      [
+        "What are the products of photosynthesis?",
+        "Glucose and oxygen."
+      ],
+      [
+        "What is the overall equation for photosynthesis?",
+        "6CO₂ + 6H₂O + light → C₆H₁₂O₆ + 6O₂"
+      ],
+      [
+        "Where do the light-dependent reactions take place?",
+        "In the thylakoid membranes of the chloroplast."
+      ],
+      [
+        "What do the light-dependent reactions produce?",
+        "ATP, NADPH and oxygen (from splitting water)."
+      ],
+      [
+        "What is the Calvin cycle?",
+        "The light-independent reactions in the stroma that use ATP and NADPH to fix CO₂ into sugar."
+      ],
+      [
+        "Which enzyme fixes carbon dioxide in the Calvin cycle?",
+        "RuBisCO."
+      ]
+    ]
+  },
+  {
+    "title": "Spanish greetings",
+    "description": "Everyday hellos, goodbyes and courtesies.",
+    "bg_color": "#FFD4C8",
+    "border_color": "#E68A72",
+    "tags": [],
+    "cards": [
+      [
+        "Hello",
+        "Hola"
+      ],
+      [
+        "Good morning",
+        "Buenos días"
+      ],
+      [
+        "Good afternoon",
+        "Buenas tardes"
+      ],
+      [
+        "Good evening / Good night",
+        "Buenas noches"
+      ],
+      [
+        "How are you? (informal)",
+        "¿Cómo estás?"
+      ],
+      [
+        "How are you? (formal)",
+        "¿Cómo está usted?"
+      ],
+      [
+        "Nice to meet you",
+        "Mucho gusto / Encantado (Encantada)"
+      ],
+      [
+        "What is your name? (informal)",
+        "¿Cómo te llamas?"
+      ],
+      [
+        "See you later",
+        "Hasta luego"
+      ],
+      [
+        "Goodbye",
+        "Adiós"
+      ]
+    ]
+  },
+  {
+    "title": "World capitals",
+    "description": "Capital cities around the world.",
+    "bg_color": "#C5E4F8",
+    "border_color": "#5BA8DC",
+    "tags": [],
+    "cards": [
+      [
+        "What is the capital of Australia?",
+        "Canberra"
+      ],
+      [
+        "What is the capital of Canada?",
+        "Ottawa"
+      ],
+      [
+        "What is the capital of Japan?",
+        "Tokyo"
+      ],
+      [
+        "What is the capital of Brazil?",
+        "Brasília"
+      ],
+      [
+        "What is the capital of Turkey?",
+        "Ankara"
+      ],
+      [
+        "What is the capital of South Africa (seat of government)?",
+        "Pretoria (Cape Town is the legislative capital, Bloemfontein the judicial one)."
+      ],
+      [
+        "What is the capital of Egypt?",
+        "Cairo"
+      ],
+      [
+        "What is the capital of the Philippines?",
+        "Manila"
+      ],
+      [
+        "What is the capital of New Zealand?",
+        "Wellington"
+      ],
+      [
+        "What is the capital of Kenya?",
+        "Nairobi"
+      ]
+    ]
+  },
+  {
+    "title": "The solar system",
+    "description": "Planets, moons and the Sun.",
+    "bg_color": "#FFE9A8",
+    "border_color": "#E0B84A",
+    "tags": [],
+    "cards": [
+      [
+        "Which planet is closest to the Sun?",
+        "Mercury"
+      ],
+      [
+        "Which is the largest planet?",
+        "Jupiter"
+      ],
+      [
+        "Which planet is known as the Red Planet?",
+        "Mars"
+      ],
+      [
+        "Which planet has the most famous ring system?",
+        "Saturn"
+      ],
+      [
+        "Which planet is the hottest, and why?",
+        "Venus, because its thick carbon dioxide atmosphere traps heat."
+      ],
+      [
+        "How many planets are in the solar system?",
+        "Eight"
+      ],
+      [
+        "When was Pluto reclassified as a dwarf planet?",
+        "In 2006, by the International Astronomical Union."
+      ],
+      [
+        "Which planet rotates on its side?",
+        "Uranus"
+      ],
+      [
+        "How long does sunlight take to reach Earth?",
+        "About 8 minutes (roughly 8 minutes 20 seconds)."
+      ],
+      [
+        "What lies between the orbits of Mars and Jupiter?",
+        "The asteroid belt."
+      ]
+    ]
+  },
+  {
+    "title": "Cell biology basics",
+    "description": "Parts of the cell and what they do.",
+    "bg_color": "#C8F0E4",
+    "border_color": "#5DBF9F",
+    "tags": [],
+    "cards": [
+      [
+        "What is the basic unit of life?",
+        "The cell."
+      ],
+      [
+        "What does the nucleus do?",
+        "It holds the cell’s DNA and controls its activities."
+      ],
+      [
+        "Which organelle releases energy from food?",
+        "The mitochondria, through cellular respiration (making ATP)."
+      ],
+      [
+        "What do ribosomes do?",
+        "They make proteins."
+      ],
+      [
+        "What does the cell membrane do?",
+        "It controls what enters and leaves the cell."
+      ],
+      [
+        "What does the cell wall do, and which cells have one?",
+        "It supports and protects the cell. Plants, fungi and bacteria have one; animal cells don’t."
+      ],
+      [
+        "What is the difference between prokaryotic and eukaryotic cells?",
+        "Eukaryotic cells have a nucleus and membrane-bound organelles; prokaryotic cells don’t."
+      ],
+      [
+        "What does the Golgi apparatus do?",
+        "It modifies, sorts and packages proteins and lipids for transport."
+      ],
+      [
+        "What is the role of the rough endoplasmic reticulum?",
+        "It is covered in ribosomes and helps make and fold proteins."
+      ],
+      [
+        "What is the large central vacuole in plant cells for?",
+        "Storing water and keeping the cell firm (turgor pressure)."
+      ]
+    ]
+  }
+]

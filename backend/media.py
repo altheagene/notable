@@ -88,6 +88,17 @@ def media_path(name):
     return os.path.join(MEDIA_DIR, name)
 
 
+def copy_media(url):
+    """A new file holding the same image, and its URL; None if `url` isn't one of ours or is gone."""
+    name = media_name(url)
+    if not name or not os.path.isfile(os.path.join(MEDIA_DIR, name)):
+        return None
+    new_name = f'{secrets.token_hex(16)}.{name.rsplit(".", 1)[1]}'
+    with open(os.path.join(MEDIA_DIR, name), 'rb') as source, open(os.path.join(MEDIA_DIR, new_name), 'xb') as target:
+        target.write(source.read())
+    return MEDIA_URL_PREFIX + new_name
+
+
 def delete_media(*urls):
     """Remove stored image files. Ignores values that aren't ours or are already gone."""
     for url in urls:

@@ -58,7 +58,7 @@ export const {getSession, commitSession, destroySession} = createCookieSessionSt
 
 })
 
-export async function logout(request:Request){
+export async function logout(request:Request, redirectTo = '/'){
     const session = await getSession(request.headers.get('Cookie'))
     const token = session.get(TOKEN_SESSION_KEY)
     if (token) {
@@ -73,7 +73,7 @@ export async function logout(request:Request){
             console.error('Could not revoke the backend session', error)
         }
     }
-    return redirect('/', {
+    return redirect(redirectTo, {
         headers: {
             'Set-Cookie' : await destroySession(session)
         }

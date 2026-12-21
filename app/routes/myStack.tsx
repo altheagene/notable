@@ -1,7 +1,7 @@
-import type { Route } from "./+types/home";
+import type { Route } from "./+types/myStack";
 import { useState, useRef, useEffect, type FormEvent, type ReactNode, type DragEvent } from "react"
 import { Link, useLoaderData, useNavigate, useOutletContext, useSearchParams } from "react-router"
-import {API_URL, LIMITS} from '../config.js'
+import {API_URL, LIMITS} from '../config'
 import { AiGenerator, type AiSource, type DraftCard } from '../components/aiGenerator'
 
 

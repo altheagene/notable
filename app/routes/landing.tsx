@@ -1,6 +1,7 @@
-import type { Route } from "./+types/home";
+import type { Route } from "./+types/landing";
 import notable_logo from '../images/notable_logo.png'
 import { Link, redirect } from "react-router";
+import { DemoButton } from "./demo";
 import { useState } from "react";
 
 export function meta({}: Route.MetaArgs) {
@@ -118,7 +119,7 @@ export default function Landing(){
             <p className="landing-sub">Make your own flashcards, quiz yourself, and keep going until it sticks.</p>
             <div className="landing-hero-actions">
               <ArrowPill to="/loginregister?type=signup">Get started</ArrowPill>
-              <a href="#try" className="landing-ghost">Try a card first</a>
+              <DemoButton className="landing-ghost">Try the demo, no sign-up</DemoButton>
             </div>
           </div>
           <div className="landing-wave" aria-hidden="true"></div>
@@ -203,7 +204,10 @@ export default function Landing(){
               Turn any topic into a stack <mark>you can actually study</mark>.
             </h2>
             <p>Generate it from a topic or build it card by card. It's the same stack either way.</p>
-            <ArrowPill to="/loginregister?type=signup" variant="ink">Make your first stack</ArrowPill>
+            <div className="landing-closing-actions">
+              <ArrowPill to="/loginregister?type=signup" variant="ink">Make your first stack</ArrowPill>
+              <DemoButton className="landing-ghost landing-ghost-ink">or look around the demo</DemoButton>
+            </div>
 
             <footer className="landing-footer">
               <img src={notable_logo} alt="Notable" />

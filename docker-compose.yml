@@ -1,0 +1,80 @@
+# The whole of Notable on one machine: the web app, the API, MySQL and Redis.
+#
+#   docker compose up --build        then open http://localhost:3000
+#
+# Settings come from a .env file next to this one (see .env.example):
+# SESSION_SECRET is required, OPENROUTER_API_KEY turns on the AI features.
+name: notable
+
+services:
+  web:
+    build: .
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      BACKEND_URL: http://api:8000
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      MYSQL_HOST: db
+      MYSQL_USER: notable
+      MYSQL_PASSWORD: ${DB_PASSWORD:-notable-local-only}
+      MYSQL_DATABASE: notable_db
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      EMAIL_MODE: ${EMAIL_MODE:-simulate}
+      SMTP_EMAIL: ${SMTP_EMAIL:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    volumes:
+      - media:/data/media
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: notable_db
+      MYSQL_USER: notable
+      MYSQL_PASSWORD: ${DB_PASSWORD:-notable-local-only}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - db:/var/lib/mysql
+      # Runs once, on an empty database.
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      # Over TCP: during first-time setup MySQL runs a temporary server on its socket
+      # only, which would otherwise pass this check before the real one is up.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-unotable", "-p${DB_PASSWORD:-notable-local-only}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+volumes:
+  db:
+  media:

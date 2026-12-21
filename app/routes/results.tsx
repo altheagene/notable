@@ -1,5 +1,5 @@
 import { redirect, useLoaderData, useNavigate } from 'react-router';
-import type {Route} from './+types/home'
+import type {Route} from './+types/results'
 import { Link } from 'react-router';
 import { QuizBar, Sparkle, formatDuration } from '../components/quizChrome'
 

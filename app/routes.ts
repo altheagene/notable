@@ -3,6 +3,8 @@ import { type RouteConfig, index, route } from "@react-router/dev/routes";
 export default [
     index("routes/landing.tsx"),
     route('loginregister', 'routes/loginregister.tsx'),
+    route('demo', 'routes/demo.tsx'),
+    route('s/:token', 'routes/shared.tsx'),
     route('resetpassword', 'routes/resetpassword.tsx'),
     route('api/*', 'routes/api.tsx'),
     route('media/:name', 'routes/media.tsx'),
@@ -11,6 +13,7 @@ export default [
         route('mystack/:stackid', 'routes/createStack.tsx'),
         route('quiz/:stackid', 'routes/quiz.tsx'),
         route('quiz/results', 'routes/results.tsx'),
+        route('stats', 'routes/stats.tsx'),
         route('profile', 'routes/profile.tsx')
     ]),
 ] satisfies RouteConfig;

@@ -30,6 +30,22 @@ class PoolTimeout(RuntimeError):
     pass
 
 
+# Hosted databases such as TiDB Cloud only accept encrypted connections.
+# MYSQL_SSL=1 turns on TLS with full certificate and host-name checks, using the
+# system's trusted certificates (or the file in MYSQL_SSL_CA).
+SYSTEM_CA_FILE = '/etc/ssl/certs/ca-certificates.crt'
+
+
+def _tls_options():
+    if os.getenv('MYSQL_SSL', '0').strip().lower() not in ('1', 'true', 'yes'):
+        return {}
+    return {
+        'ssl_ca': os.getenv('MYSQL_SSL_CA') or SYSTEM_CA_FILE,
+        'ssl_verify_cert': True,
+        'ssl_verify_identity': True,
+    }
+
+
 def _get_pool():
     global _pool
     if _pool is None:
@@ -39,9 +55,14 @@ def _get_pool():
                     pool_name='notable',
                     pool_size=POOL_SIZE,
                     host=os.getenv('MYSQL_HOST', 'localhost'),
+                    port=int(os.getenv('MYSQL_PORT', '3306')),
                     user=os.environ['MYSQL_USER'],
                     password=os.environ['MYSQL_PASSWORD'],
                     database=DATABASE,
+                    # Times are stored in UTC. This makes CURRENT_TIMESTAMP defaults
+                    # UTC too, whatever time zone the database server runs in.
+                    time_zone='+00:00',
+                    **_tls_options(),
                 )
     return _pool
 

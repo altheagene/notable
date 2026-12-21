@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { API_URL } from "../config.js";
+import { API_URL } from "../config";
 
 type Message = {
     to: string,

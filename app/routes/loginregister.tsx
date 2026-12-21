@@ -1,9 +1,10 @@
-import type { Route } from "./+types/home";
+import type { Route } from "./+types/loginregister";
 import { Link, redirect, Form, type ActionFunctionArgs, useActionData, useNavigation, useSearchParams } from "react-router";
 import { useState, useEffect, useRef, type InputHTMLAttributes, type ReactNode } from "react";
 import { AuthLockup, AuthStage } from "../components/authLayout";
 import { SimulatedInbox } from "../components/simulatedInbox";
-import {API_URL} from '../config.js'
+import {API_URL} from '../config'
+import { DemoButton } from "./demo";
 
 
 export function meta({}: Route.MetaArgs) {
@@ -17,11 +18,18 @@ export function headers(){
     return {"Cache-Control": "no-store"}
 }
 
+/** Where to go after logging in: a page of ours named in ?next=, else My stacks. */
+function nextPage(request: Request){
+    const next = new URL(request.url).searchParams.get('next') ?? ''
+    // Only paths on this site: "/s/…" yes, "//evil.com" or "https://…" no.
+    return /^\/(s|main)\/[A-Za-z0-9_\-\/]*$/.test(next) ? next : '/main/mystack'
+}
+
 export async function loader({request} : Route.LoaderArgs){
     const {getUserId} = await import ('../sessions.server');
     const userId = await getUserId(request)
     if(userId){
-        return redirect('/main/mystack')
+        return redirect(nextPage(request))
     }
 }
 
@@ -64,7 +72,7 @@ export async function action({request} : ActionFunctionArgs){
             userId: result['user_id'],
             token: result['token'],
             remember : true,
-            redirectUrl: '/main/mystack'
+            redirectUrl: nextPage(request)
         })
     }
     return null
@@ -113,6 +121,8 @@ export default function LoginRegister(){
     const requiredIcon = <span className="auth-required" aria-hidden="true">*</span>
 
     const loginResult = useActionData<{error?: string} | null>()
+    // Set by the demo route when a guest account couldn't be started.
+    const demoProblem = params.get('demo')
     const navigation = useNavigation()
     const loggingIn = navigation.state !== 'idle' && navigation.formData?.get('_action') === 'login'
     const [chosen, setChosen] = useState(location === 'signup' ? 'signup' : 'login');
@@ -486,6 +496,13 @@ export default function LoginRegister(){
                                 <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
                                 {loginResult.error}
                             </p>}
+                        {demoProblem && !loginResult?.error && !loggingIn &&
+                            <p className="auth-error" role="alert">
+                                <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
+                                {demoProblem === 'busy'
+                                    ? 'The demo is busy right now. Try again in a little while, or create a free account.'
+                                    : 'We couldn’t start the demo. Try again in a moment.'}
+                            </p>}
                         <button
                             value="login"
                             name="_action"
@@ -500,6 +517,12 @@ export default function LoginRegister(){
                         New to Notable?{" "}
                         <button type="button" onClick={() => switchTo("signup")}>Create an account</button>
                     </p>
+                    <div className="auth-demo">
+                        <span>Just looking?</span>
+                        <DemoButton className="auth-demo-btn">
+                            <i className="bi bi-play-circle" aria-hidden="true"></i>Try the demo
+                        </DemoButton>
+                    </div>
                 </div>
                 }
 

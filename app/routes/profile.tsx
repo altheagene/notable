@@ -1,7 +1,7 @@
 import type { Route } from "./+types/profile";
 import { Link, useLoaderData, useRevalidator, useSubmit } from "react-router";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { API_URL } from "../config.js";
+import { API_URL } from "../config";
 import { SimulatedInbox } from "../components/simulatedInbox";
 import { Sparkle } from "../components/quizChrome";
 import { Avatar } from "./mainapp";

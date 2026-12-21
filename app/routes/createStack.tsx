@@ -1,8 +1,8 @@
-import type { Route } from "./+types/home";
+import type { Route } from "./+types/createStack";
 import { useState, useEffect, useRef, useId, type ReactNode } from "react";
 import {motion, AnimatePresence } from 'framer-motion'
-import { Link, useLoaderData } from "react-router";
-import {API_URL, LIMITS} from '../config.js'
+import { Link, useLoaderData, useSearchParams } from "react-router";
+import {API_URL, LIMITS} from '../config'
 import { SPARKLE } from '../components/quizChrome'
 
 
@@ -15,24 +15,36 @@ export async function loader({params, request} : Route.LoaderArgs){
     const myStackInfo = {
         stack_title : jsonified[0].stack_title,
         stack_description: jsonified[0].stack_description,
-        stack_id: stack_id,
+        stack_id: Number(stack_id),
         user_id: user_id,
         bg_color: jsonified[0].bg_color || '#C5E4F8',
         border_color: jsonified[0].border_color || '#5BA8DC',
         cover_image: jsonified[0].cover_image || '',
         tags: (jsonified[0].tags || []) as string[],
-        folder_id: (jsonified[0].folder_id ?? null) as number | null
+        folder_id: (jsonified[0].folder_id ?? null) as number | null,
+        share_token: (jsonified[0].share_token ?? null) as string | null,
+        share_copies: Number(jsonified[0].share_copies ?? 0)
     }
 
     return myStackInfo
 }
 
+type CardType = 'basic' | 'choice' | 'truefalse'
 type Card = {
     card_id: number
     question: string
     answer: string
     image?: string | null
+    card_type?: CardType
+    wrong_answers?: string[]
 }
+
+const CARD_TYPES: {id: CardType, label: string}[] = [
+    {id: 'basic', label: 'Flashcard'},
+    {id: 'choice', label: 'Multiple choice'},
+    {id: 'truefalse', label: 'True or false'},
+]
+const MAX_WRONG = 5
 
 type Folder = {folder_id: number, folder_name: string}
 
@@ -82,8 +94,10 @@ function cardIssue(card: Card){
     const question = (card.question ?? '').trim() !== '' || !!card.image
     const answer = (card.answer ?? '').trim() !== ''
     if (!question && !answer) return 'Empty card'
-    if (!question) return 'No question yet'
-    if (!answer) return 'No answer yet'
+    if (!question) return card.card_type === 'truefalse' ? 'No statement yet' : 'No question yet'
+    if (card.card_type === 'truefalse' && !['true', 'false'].includes(card.answer.trim().toLowerCase())) return 'Pick true or false'
+    if (!answer) return card.card_type === 'choice' ? 'No correct answer yet' : 'No answer yet'
+    if (card.card_type === 'choice' && !(card.wrong_answers ?? []).some(w => w.trim())) return 'Add a wrong answer'
     return null
 }
 
@@ -138,7 +152,10 @@ export default function CreateStack(){
     const [gleamCard, setGleamCard] = useState<number | null>(null)
     const [dragIndex, setDragIndex] = useState<number | null>(null)
     const [dropIndex, setDropIndex] = useState<number | null>(null)
-    const [dialog, setDialog] = useState<'paste' | 'generate' | null>(null)
+    const [dialog, setDialog] = useState<'paste' | 'generate' | 'share' | null>(null)
+    const [shareToken, setShareToken] = useState<string | null>(card_stack.share_token)
+    const [searchParams, setSearchParams] = useSearchParams()
+    const justCopied = searchParams.get('copied') === '1'
     const [openMenu, setOpenMenu] = useState<number | null>(null)
 
     const issues = questions
@@ -147,6 +164,8 @@ export default function CreateStack(){
 
     const questionCards = questions.map((question, index) => {
         const issue = cardIssue(question)
+        const type: CardType = question.card_type ?? 'basic'
+        const wrong = question.wrong_answers ?? []
         const isLast = index === questions.length - 1
         return(
             <motion.li
@@ -173,6 +192,14 @@ export default function CreateStack(){
             >
                 <div className="ed-card-head">
                     <span className="ed-card-num">{index + 1}</span>
+                    <label className="ed-card-type">
+                        <span className="sr-only">Card {index + 1} type</span>
+                        <i className={`bi ${type === 'choice' ? 'bi-ui-radios' : type === 'truefalse' ? 'bi-toggles' : 'bi-card-text'}`} aria-hidden="true"></i>
+                        <select value={type} onChange={(e) => changeCardType(index, question, e.target.value as CardType)}>
+                            {CARD_TYPES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                        </select>
+                        <i className="bi bi-chevron-down ed-card-type-chev" aria-hidden="true"></i>
+                    </label>
                     {issue && <span className="ed-card-flag">{issue}</span>}
                     <div className="ed-card-tools">
                         {/* Dragging is a mouse extra; the ⋯ menu moves cards by touch and keyboard */}
@@ -219,11 +246,11 @@ export default function CreateStack(){
                 <div className="ed-sides">
                     <div className="ed-side ed-side-q">
                         <label className="ed-field">
-                            <span className="ed-side-label">Question</span>
+                            <span className="ed-side-label">{type === 'truefalse' ? 'Statement' : 'Question'}</span>
                             <textarea
                                 ref={grow}
                                 rows={1}
-                                placeholder="Type the question"
+                                placeholder={type === 'truefalse' ? 'Type a statement that is true or false' : 'Type the question'}
                                 value={question.question ?? ''}
                                 maxLength={LIMITS.cardText}
                                 onChange={(e) => { grow(e.target); editCardField(index, question.card_id, 'question', e.target.value) }}
@@ -258,8 +285,24 @@ export default function CreateStack(){
                             </label>}
                     </div>
                     <div className="ed-side ed-side-a">
+                        {type === 'truefalse' ? <>
+                            <span className="ed-side-label" id={`tf-${question.card_id}`}>This statement is</span>
+                            <div className="ed-tf" role="radiogroup" aria-labelledby={`tf-${question.card_id}`}>
+                                {['True', 'False'].map(value => {
+                                    const on = question.answer?.trim().toLowerCase() === value.toLowerCase()
+                                    return (
+                                        <button key={value} type="button" role="radio" aria-checked={on}
+                                            className={`ed-tf-option${on ? ' is-on' : ''}`}
+                                            onClick={() => setCardAnswer(index, question.card_id, value)}>
+                                            <i className={`bi ${value === 'True' ? 'bi-check-lg' : 'bi-x-lg'}`} aria-hidden="true"></i>
+                                            {value}
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        </> : <>
                         <label className="ed-field">
-                            <span className="ed-side-label">Answer</span>
+                            <span className="ed-side-label">{type === 'choice' ? 'Correct answer' : 'Answer'}</span>
                             <textarea
                                 ref={grow}
                                 rows={1}
@@ -269,13 +312,43 @@ export default function CreateStack(){
                                 onChange={(e) => { grow(e.target); editCardField(index, question.card_id, 'answer', e.target.value) }}
                                 onKeyDown={(e) => {
                                     // Tab out of the last answer starts the next card.
-                                    if (e.key === 'Tab' && !e.shiftKey && isLast) {
+                                    if (e.key === 'Tab' && !e.shiftKey && isLast && type === 'basic') {
                                         e.preventDefault()
                                         addCard()
                                     }
                                 }}
                             />
                         </label>
+                        {type === 'choice' &&
+                            <div className="ed-wrong" role="group" aria-label={`Card ${index + 1} wrong answers`}>
+                                <span className="ed-side-label">Wrong answers</span>
+                                {wrong.map((option, optionIndex) => (
+                                    <div className="ed-wrong-row" key={optionIndex}>
+                                        <input
+                                            value={option}
+                                            maxLength={500}
+                                            placeholder={optionIndex === 0 ? 'A believable wrong answer' : 'Another wrong answer'}
+                                            aria-label={`Wrong answer ${optionIndex + 1}`}
+                                            onChange={(e) => editWrongAnswers(index, question.card_id, wrong.map((w, i) => i === optionIndex ? e.target.value : w))}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                    e.preventDefault()
+                                                    if (wrong.length < MAX_WRONG) addWrongAnswer(index, question.card_id, wrong)
+                                                }
+                                            }}
+                                        />
+                                        <button type="button" aria-label={`Remove wrong answer ${optionIndex + 1}`}
+                                            onClick={() => editWrongAnswers(index, question.card_id, wrong.filter((_, i) => i !== optionIndex), true)}>
+                                            <i className="bi bi-x-lg" aria-hidden="true"></i>
+                                        </button>
+                                    </div>
+                                ))}
+                                {wrong.length < MAX_WRONG &&
+                                    <button type="button" className="ed-wrong-add" onClick={() => addWrongAnswer(index, question.card_id, wrong)}>
+                                        <i className="bi bi-plus-lg" aria-hidden="true"></i> Add a wrong answer
+                                    </button>}
+                            </div>}
+                        </>}
                     </div>
                 </div>
             </motion.li>
@@ -485,6 +558,47 @@ export default function CreateStack(){
         scheduleSave(`card:${card_id}:${field}`, () => {
             save(`card:${card_id}:${field}`, 'editcard', {card_id: card_id, type: field, value: value}, true)
         })
+    }
+
+    // Old answers kept while someone flips a card to true/false and back, so nothing is lost.
+    const answersBeforeTrueFalse = useRef(new Map<number, string>())
+
+    function changeCardType(index: number, card: Card, type: CardType){
+        const patch: Partial<Card> = {card_type: type}
+        if (type === 'truefalse' && !['true', 'false'].includes((card.answer ?? '').trim().toLowerCase())) {
+            answersBeforeTrueFalse.current.set(card.card_id, card.answer ?? '')
+            patch.answer = ''
+        } else if (card.card_type === 'truefalse' && answersBeforeTrueFalse.current.has(card.card_id)) {
+            patch.answer = answersBeforeTrueFalse.current.get(card.card_id) ?? ''
+            answersBeforeTrueFalse.current.delete(card.card_id)
+        }
+        if (type === 'choice' && !(card.wrong_answers ?? []).length) {
+            patch.wrong_answers = ['']
+            setFocusTarget({card_id: card.card_id, selector: '.ed-wrong-row input', block: 'nearest'})
+        }
+        setQuestions(prev => prev.map((c, i) => i === index ? {...c, ...patch} : c))
+        save(`card:${card.card_id}:card_type`, 'editcard', {card_id: card.card_id, type: 'card_type', value: type})
+        if (patch.answer !== undefined) {
+            save(`card:${card.card_id}:answer`, 'editcard', {card_id: card.card_id, type: 'answer', value: patch.answer})
+        }
+    }
+
+    function setCardAnswer(index: number, card_id: number, value: string){
+        setQuestions(prev => prev.map((c, i) => i === index ? {...c, answer: value} : c))
+        save(`card:${card_id}:answer`, 'editcard', {card_id, type: 'answer', value})
+    }
+
+    function editWrongAnswers(index: number, card_id: number, list: string[], now = false){
+        setQuestions(prev => prev.map((c, i) => i === index ? {...c, wrong_answers: list} : c))
+        const send = () => save(`card:${card_id}:wrong`, 'editcard',
+            {card_id, type: 'wrong_answers', value: list.map(w => w.trim()).filter(Boolean)}, true)
+        if (now) send()
+        else scheduleSave(`card:${card_id}:wrong`, send)
+    }
+
+    function addWrongAnswer(index: number, card_id: number, current: string[]){
+        editWrongAnswers(index, card_id, [...current, ''])
+        setFocusTarget({card_id, selector: '.ed-wrong-row:last-of-type input', block: 'nearest'})
     }
 
     function persistOrder(next: any[]){
@@ -777,7 +891,7 @@ export default function CreateStack(){
     }
 
     // Adds several finished cards at once (a pasted list or AI cards).
-    async function addCards(cards: {question: string, answer: string}[]){
+    async function addCards(cards: {question: string, answer: string, card_type?: CardType, wrong_answers?: string[]}[]){
         const response = await save('addcards', 'add_multiple_cards', {stack_id: myStack.stack_id, cards})
         if (!response?.ok) throw new Error(failedSaves.current.get('addcards') ?? "Couldn't add those cards.")
         const result = await response.json()
@@ -795,11 +909,13 @@ export default function CreateStack(){
         })
         const result = await response.json().catch(() => null)
         if (!response.ok) throw new Error(typeof result?.detail === 'string' ? result.detail : "Couldn't generate cards. Please try again.")
-        const cards = (result.response.cards as {question: unknown, answer: unknown}[])
+        const cards = (result.response.cards as {question: unknown, answer: unknown, card_type?: unknown, wrong_answers?: unknown}[])
             .slice(0, LIMITS.bulkCards)
             .map(card => ({
                 question: String(card.question ?? '').slice(0, LIMITS.cardText),
-                answer: String(card.answer ?? '').slice(0, LIMITS.cardText)
+                answer: String(card.answer ?? '').slice(0, LIMITS.cardText),
+                card_type: (card.card_type === 'choice' || card.card_type === 'truefalse' ? card.card_type : 'basic') as CardType,
+                wrong_answers: Array.isArray(card.wrong_answers) ? card.wrong_answers.map(String) : [],
             }))
         // An unnamed stack takes the AI's title and description.
         if (!myStack.stack_title.trim()) {
@@ -838,6 +954,15 @@ export default function CreateStack(){
                             </p>
                         </div>
 
+                        {justCopied &&
+                            <div className="ed-copied" role="status">
+                                <i className="bi bi-check2-circle" aria-hidden="true"></i>
+                                <span>Saved to your stacks. This copy is yours: change anything, the original won't be affected.</span>
+                                <button type="button" aria-label="Dismiss" onClick={() => setSearchParams({}, {replace: true})}>
+                                    <i className="bi bi-x-lg" aria-hidden="true"></i>
+                                </button>
+                            </div>}
+
                         <div className="ed-hero-main">
                             <div className="ed-deck" aria-hidden="true">
                                 <span className="ed-deck-back ed-deck-back-2"></span>
@@ -872,15 +997,22 @@ export default function CreateStack(){
                                     maxLength={LIMITS.description}
                                 />
                             </div>
-                            {hasCards
-                                ? <Link className="ed-study" to={`/main/quiz/${myStack.stack_id}`}>
-                                    Study
-                                    <span className="ed-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
-                                  </Link>
-                                : <span className="ed-study" aria-disabled="true" title="Add a card first">
-                                    Study
-                                    <span className="ed-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
-                                  </span>}
+                            <div className="ed-hero-actions">
+                                <button type="button" className="ed-share" onClick={() => setDialog('share')}
+                                    aria-label={shareToken ? 'Sharing is on. Manage the link' : 'Share this stack'}>
+                                    <i className={`bi ${shareToken ? 'bi-link-45deg' : 'bi-share'}`} aria-hidden="true"></i>
+                                    {shareToken ? 'Shared' : 'Share'}
+                                </button>
+                                {hasCards
+                                    ? <Link className="ed-study" to={`/main/quiz/${myStack.stack_id}`}>
+                                        Study
+                                        <span className="ed-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                                      </Link>
+                                    : <span className="ed-study" aria-disabled="true" title="Add a card first">
+                                        Study
+                                        <span className="ed-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
+                                      </span>}
+                            </div>
                         </div>
 
                         {/* Stack settings, each tucked into a small popover */}
@@ -1090,6 +1222,14 @@ export default function CreateStack(){
                 </main>
             </div>
 
+            {dialog === 'share' &&
+                <ShareDialog
+                    stackId={myStack.stack_id}
+                    token={shareToken}
+                    copies={card_stack.share_copies}
+                    onChange={setShareToken}
+                    onClose={() => setDialog(null)}
+                />}
             {dialog === 'paste' &&
                 <PasteDialog onClose={() => setDialog(null)} onAdd={addCards} />}
             {dialog === 'generate' &&
@@ -1199,6 +1339,112 @@ function EditorDialog({title, onClose, children, footer, busy}: {
     )
 }
 
+function ShareDialog({stackId, token, copies, onChange, onClose}: {
+    stackId: number
+    token: string | null
+    copies: number
+    onChange: (token: string | null) => void
+    onClose: () => void
+}) {
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    const [copied, setCopied] = useState(false)
+    const [confirmNew, setConfirmNew] = useState(false)
+    const link = token ? `${window.location.origin}/s/${token}` : ''
+
+    async function change(mode: 'on' | 'off' | 'new') {
+        setBusy(true)
+        setError(null)
+        setCopied(false)
+        setConfirmNew(false)
+        try {
+            const response = await fetch(`${API_URL}/sharestack`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({stack_id: stackId, mode}),
+            })
+            const body = await response.json().catch(() => null)
+            if (!response.ok) {
+                setError(typeof body?.detail === 'string' ? body.detail : "That didn't work. Try again.")
+                return
+            }
+            onChange(body.share_token)
+        } catch {
+            setError("We couldn't reach Notable. Check your connection and try again.")
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    async function copyLink() {
+        try {
+            await navigator.clipboard.writeText(link)
+            setCopied(true)
+        } catch {
+            document.querySelector<HTMLInputElement>('.ed-share-link input')?.select()
+        }
+    }
+
+    return (
+        <EditorDialog
+            title={token ? 'Sharing is on' : 'Share this stack'}
+            onClose={onClose}
+            busy={busy}
+            footer={token
+                ? <>
+                    <button type="button" className="ed-share-off" onClick={() => change('off')} disabled={busy}>
+                        Stop sharing
+                    </button>
+                    <button type="button" className="ed-dialog-primary" onClick={onClose} disabled={busy}>Done</button>
+                  </>
+                : <>
+                    <span></span>
+                    <button type="button" className="ed-dialog-primary" onClick={() => change('on')} disabled={busy}>
+                        {busy ? <span className="ed-spinner" aria-hidden="true"></span> : <i className="bi bi-link-45deg" aria-hidden="true"></i>}
+                        Create a link
+                    </button>
+                  </>}
+        >
+            {token ? <>
+                <p className="ed-dialog-hint">
+                    Anyone with this link can see the cards and save their own copy. Edits you make show up on the link straight away.
+                </p>
+                <div className="ed-share-link">
+                    <label className="sr-only" htmlFor="share-link">Share link</label>
+                    <input id="share-link" readOnly value={link} onFocus={(e) => e.target.select()} />
+                    <button type="button" className="ed-share-copy" onClick={copyLink} disabled={busy}>
+                        <i className={`bi ${copied ? 'bi-check-lg' : 'bi-clipboard'}`} aria-hidden="true"></i>
+                        {copied ? 'Copied' : 'Copy'}
+                    </button>
+                </div>
+                <p className="ed-share-meta" aria-live="polite">
+                    {copied ? 'Link copied. Paste it anywhere to share.' :
+                        copies === 0 ? 'No one has saved a copy yet.' :
+                        `Saved to ${copies} ${copies === 1 ? 'library' : 'libraries'} so far.`}
+                </p>
+                {confirmNew
+                    ? <div className="ed-share-confirm" role="group" aria-label="Make a new link">
+                        <span>The old link will stop working. People who already saved a copy keep it.</span>
+                        <button type="button" onClick={() => change('new')} disabled={busy}>Make new link</button>
+                        <button type="button" onClick={() => setConfirmNew(false)} disabled={busy}>Cancel</button>
+                      </div>
+                    : <button type="button" className="ed-share-renew" onClick={() => setConfirmNew(true)} disabled={busy}>
+                        <i className="bi bi-arrow-repeat" aria-hidden="true"></i> Make a new link
+                      </button>}
+            </> : <>
+                <p className="ed-dialog-hint">
+                    Get a link that anyone can open to see these cards, even without an account. People with an account can save their own copy to study.
+                </p>
+                <ul className="ed-share-points">
+                    <li><i className="bi bi-lock" aria-hidden="true"></i> Your stack stays yours. Copies never change it.</li>
+                    <li><i className="bi bi-eye-slash" aria-hidden="true"></i> The link can't be guessed, and you can turn it off any time.</li>
+                </ul>
+            </>}
+            {error && <p className="ed-dialog-error" role="alert">{error}</p>}
+        </EditorDialog>
+    )
+}
+
 function PasteDialog({onClose, onAdd}: {
     onClose: () => void
     onAdd: (cards: {question: string, answer: string}[]) => Promise<void>
@@ -1206,8 +1452,35 @@ function PasteDialog({onClose, onAdd}: {
     const [text, setText] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
-    const {cards, missingAnswer} = parseCardList(text)
+    // Cards read from an imported file (Quizlet, Anki, CSV). While set, they replace the typed list.
+    const [imported, setImported] = useState<{name: string, cards: {question: string, answer: string}[], skipped: number} | null>(null)
+    const fileInput = useRef<HTMLInputElement>(null)
+    const typed = parseCardList(text)
+    const cards = imported ? imported.cards : typed.cards
+    const missingAnswer = imported ? 0 : typed.missingAnswer
     const tooMany = cards.length > LIMITS.bulkCards
+
+    async function importFile(event: React.ChangeEvent<HTMLInputElement>) {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (!file) return
+        setError(null)
+        if (file.size > 5 * 1024 * 1024) {
+            setError('That file is over 5 MB. Split it into smaller files.')
+            return
+        }
+        if (!/\.(csv|tsv|txt)$/i.test(file.name)) {
+            setError('Use a .csv, .tsv or .txt file. In Quizlet choose Export; in Anki choose Notes in Plain Text.')
+            return
+        }
+        const {parseCardFile} = await import('../cardImport')
+        const result = parseCardFile(await file.text(), file.name, LIMITS.cardText)
+        if (result.cards.length === 0) {
+            setError('We couldn’t find any cards in that file. Each row needs a question and an answer, separated by a tab or comma.')
+            return
+        }
+        setImported({name: file.name, cards: result.cards, skipped: result.skipped})
+    }
 
     async function submit() {
         if (cards.length === 0 || tooMany) return
@@ -1229,7 +1502,7 @@ function PasteDialog({onClose, onAdd}: {
             busy={busy}
             footer={<>
                 <p className="ed-dialog-count" aria-live="polite">
-                    {tooMany ? `Up to ${LIMITS.bulkCards} cards at a time.`
+                    {tooMany ? `Up to ${LIMITS.bulkCards} cards at a time. Split the file, or remove some rows.`
                         : cards.length === 0 ? 'Nothing to add yet.'
                         : <>{cards.length} {cards.length === 1 ? 'card' : 'cards'}{missingAnswer > 0 && <> · {missingAnswer} without an answer</>}</>}
                 </p>
@@ -1238,18 +1511,39 @@ function PasteDialog({onClose, onAdd}: {
                 </button>
             </>}
         >
-            <p className="ed-dialog-hint">
-                One card per line: the question, then a dash, colon or tab, then the answer.
+            {imported ? <>
+                <div className="ed-import-file">
+                    <i className="bi bi-file-earmark-text" aria-hidden="true"></i>
+                    <span>
+                        <b>{imported.name}</b>
+                        <small>
+                            {imported.cards.length} {imported.cards.length === 1 ? 'card' : 'cards'} found
+                            {imported.skipped > 0 && ` · ${imported.skipped} ${imported.skipped === 1 ? 'row' : 'rows'} skipped (no question or answer)`}
+                        </small>
+                    </span>
+                    <button type="button" onClick={() => setImported(null)} disabled={busy}>Use typed list</button>
+                </div>
+            </> : <>
+                <p className="ed-dialog-hint">
+                    One card per line: the question, then a dash, colon or tab, then the answer.
+                </p>
+                <label className="sr-only" htmlFor="ed-paste">Cards to add</label>
+                <textarea
+                    id="ed-paste"
+                    className="ed-paste"
+                    autoFocus
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    placeholder={"Mitochondria - Powerhouse of the cell\nOsmosis: Water moving across a membrane\nRibosome\tMakes proteins"}
+                />
+            </>}
+            <p className="ed-import-row">
+                <button type="button" className="ed-import-btn" onClick={() => fileInput.current?.click()} disabled={busy}>
+                    <i className="bi bi-upload" aria-hidden="true"></i> {imported ? 'Choose another file' : 'Import a file'}
+                </button>
+                <span>From Quizlet, Anki or a spreadsheet (.csv, .tsv, .txt)</span>
+                <input ref={fileInput} type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" hidden onChange={importFile} />
             </p>
-            <label className="sr-only" htmlFor="ed-paste">Cards to add</label>
-            <textarea
-                id="ed-paste"
-                className="ed-paste"
-                autoFocus
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={"Mitochondria - Powerhouse of the cell\nOsmosis: Water moving across a membrane\nRibosome\tMakes proteins"}
-            />
             {cards.length > 0 &&
                 <ul className="ed-paste-preview" aria-label="Preview">
                     {cards.slice(0, 3).map((card, index) => (

@@ -1,9 +1,9 @@
-import type {Route} from './+types/home'
+import type {Route} from './+types/quiz'
 import { useState, useRef, useEffect } from "react";
 import { Link, useBlocker, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
 import {AnimatePresence, MotionConfig, motion, useMotionValue, useTransform, type PanInfo} from 'framer-motion'
 import { ConfirmDialog } from '../components/feedback'
-import { API_URL } from '../config.js'
+import { API_URL } from '../config'
 import { QuizBar, SPARKLE, formatDuration } from '../components/quizChrome'
 import '../app.css';
 
@@ -49,6 +49,8 @@ type Card = {
     question: string
     answer: string
     image?: string | null
+    card_type?: 'basic' | 'choice' | 'truefalse'
+    wrong_answers?: string[]
     // Daily review only: which stack the card is from.
     stack_id?: number
     stack_title?: string
@@ -102,6 +104,29 @@ const cardVariants = {
     }
 }
 
+/** The options to tap for a multiple-choice or true/false card, or null for a flashcard
+ * (and for one still missing its answer or wrong answers). Shuffled once per card. */
+function optionsFor(card: Card | undefined): string[] | null {
+    if (!card) return null
+    const answer = (card.answer ?? '').trim()
+    if (card.card_type === 'truefalse' && ['true', 'false'].includes(answer.toLowerCase())) return ['True', 'False']
+    const wrong = (card.wrong_answers ?? []).map(w => w.trim()).filter(w => w && w.toLowerCase() !== answer.toLowerCase())
+    if (card.card_type !== 'choice' || !answer || wrong.length === 0) return null
+    const options = [answer, ...wrong]
+    // Seeded by the card id, so the order holds while you look but varies between cards.
+    let seed = card.card_id * 9301 + 49297
+    for (let i = options.length - 1; i > 0; i--) {
+        seed = (seed * 9301 + 49297) % 233280
+        const j = Math.floor(seed / 233280 * (i + 1))
+        ;[options[i], options[j]] = [options[j], options[i]]
+    }
+    return options
+}
+
+function isRightOption(card: Card, option: string) {
+    return option.trim().toLowerCase() === (card.answer ?? '').trim().toLowerCase()
+}
+
 function QuizPage(){
     const params = useParams();
     const stackId = params.stackid
@@ -138,6 +163,17 @@ function QuizPage(){
     let streak = 0
     for (let i = answerTrack.length - 1; i >= 0 && answerTrack[i]; i--) streak++
     const myCard = cards[currentCard]
+    const options = optionsFor(myCard)
+    // The option tapped on this card (multiple choice / true or false), if any.
+    const [picked, setPicked] = useState<string | null>(null)
+    const pickedRight = picked !== null && myCard ? isRightOption(myCard, picked) : null
+
+    function pick(option: string) {
+        if (picked !== null || !myCard) return
+        setPicked(option)
+        setIsFlipped(true)
+        if (track && isRightOption(myCard, option)) setBurst(n => n + 1)
+    }
 
     function flipIt(){
         setIsFlipped(prev => !prev)
@@ -149,6 +185,7 @@ function QuizPage(){
 
     function showCard(index: number) {
         setIsFlipped(false)
+        setPicked(null)
         setCurrentCard(index)
     }
 
@@ -167,8 +204,11 @@ function QuizPage(){
         // presses while the last card leaves.
         if (!isFlipped) return
         if (answerTrack.length !== currentCard || answerTrack.length >= cards.length) return
+        // A tapped option decides the mark; the keys and swipe then just move on.
+        const tapped = pickedRight !== null
+        if (tapped) answer = pickedRight ? 'correct' : 'incorrect'
         setMotionState(m => ({...m, mode: 'test', fling: answer === 'correct' ? 600 : -600}))
-        if (answer === 'correct') setBurst(n => n + 1)
+        if (answer === 'correct' && !tapped) setBurst(n => n + 1)
         // Checked again against the latest marks, in case keys arrive faster
         // than the page re-renders.
         setAnswerTrack(prev =>
@@ -311,8 +351,20 @@ function QuizPage(){
         // Let buttons and links handle their own Space/Enter.
         const onControl = target?.closest('button, a') && !target?.closest('[data-card-face]')
 
+        const choiceKey = options && picked === null && !isFlipped
+            ? (/^[1-9]$/.test(event.key) ? options[Number(event.key) - 1]
+                : options.length === 2 && options[0] === 'True' && /^[tf]$/i.test(event.key) ? (event.key.toLowerCase() === 't' ? 'True' : 'False')
+                : undefined)
+            : undefined
+
         if (event.key === '?' || (event.key === '/' && event.shiftKey)) {
             setHelpOpen(true)
+        } else if (choiceKey) {
+            event.preventDefault()
+            pick(choiceKey)
+        } else if (event.key === 'Enter' && picked !== null && !onControl) {
+            event.preventDefault()
+            track ? answerClick('correct') : nextClick()
         } else if ((event.key === ' ' || event.key === 'Enter') && !onControl) {
             event.preventDefault()
             flipIt()
@@ -474,6 +526,7 @@ function QuizPage(){
                             onSwipe={onSwipe}>
                             <CardFaces
                                 fromStack={isReview}
+                                picked={picked}
                                 card={myCard}
                                 isFlipped={isFlipped}
                                 onFlip={flipIt}
@@ -506,8 +559,34 @@ function QuizPage(){
                         </button>
                     </div>}
 
-                <div className="quiz-actions">
-                    {track ? (isFlipped ?
+                {options && picked === null && !isFlipped &&
+                    <div className={`quiz-options${options.length === 2 ? ' quiz-options-tf' : ''}`} role="group"
+                        aria-label={options.length === 2 && options[0] === 'True' ? 'True or false?' : 'Pick the right answer'}>
+                        {options.map((option, index) => (
+                            <button key={option} type="button" className="quiz-option" onClick={() => pick(option)}>
+                                <kbd aria-hidden="true">{options.length === 2 && options[0] === 'True' ? option[0] : index + 1}</kbd>
+                                <span>{option}</span>
+                            </button>
+                        ))}
+                        <button type="button" className="quiz-option-skip" onClick={flipIt}>
+                            Not sure? Show the answer
+                        </button>
+                    </div>}
+
+                {options && picked !== null &&
+                    <div className="quiz-picked" role="status">
+                        {pickedRight
+                            ? <><i className="bi bi-check-circle-fill" aria-hidden="true"></i><span>Right{track ? ': counted as got it.' : '!'}</span></>
+                            : <><i className="bi bi-x-circle-fill" aria-hidden="true"></i><span>Not quite. The answer is <b>{myCard.answer}</b>.</span></>}
+                    </div>}
+
+                <div className="quiz-actions" hidden={!!options && picked === null && !isFlipped}>
+                    {track && picked !== null ?
+                        <button type="button" className="quiz-btn quiz-btn-primary" onClick={() => answerClick('correct')}>
+                            {isLast ? 'Finish' : 'Next card'}
+                            <kbd aria-hidden="true">Enter</kbd>
+                        </button> :
+                    track ? (isFlipped ?
                         // Test mode, answer showing: say how it went.
                         <>
                             <button type="button" className="quiz-btn quiz-btn-wrong" onClick={() => answerClick('incorrect')}>
@@ -734,8 +813,9 @@ function textSize(text: string, hasImage = false) {
 }
 
 // Both sides of a card. Long text scrolls inside the card instead of spilling out.
-function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, fromStack = false}: {
+function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, picked = null, fromStack = false}: {
     fromStack?: boolean
+    picked?: string | null
     card: Card
     isFlipped: boolean
     onFlip: () => void
@@ -761,7 +841,9 @@ function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, fromStack = fa
                         <span className="quiz-face-dot" style={{background: card.stack_color}} aria-hidden="true"></span>
                         <span className="sr-only">From </span>{card.stack_title}
                       </span>
-                    : <span className="quiz-face-label">Question</span>}
+                    : <span className="quiz-face-label">
+                        {optionsFor(card) ? (card.card_type === 'truefalse' ? 'True or false?' : 'Multiple choice') : 'Question'}
+                      </span>}
                 <div className={`quiz-face-body ${textSize(card.question, !!card.image)}`}>
                     {card.image && <img src={card.image} alt="" />}
                     <p>{card.question}</p>
@@ -786,6 +868,8 @@ function CardFaces({card, isFlipped, onFlip, showHint, swipeHint, fromStack = fa
                 </div>
                 <div className={`quiz-face-body ${textSize(card.answer)}`}>
                     <p>{card.answer}</p>
+                    {picked !== null && !isRightOption(card, picked) &&
+                        <p className="quiz-face-picked">You picked: {picked}</p>}
                 </div>
                 {swipeHint &&
                     <span className="quiz-face-swipe" aria-hidden="true">
@@ -815,6 +899,8 @@ function ShortcutsSheet({test, onClose}: {test: boolean, onClose: () => void}) {
     }, [])
     const rows: [string[], string][] = [
         [['Space', '↑', '↓'], 'Flip the card'],
+        [['1', '2', '3'], 'Pick an option (multiple choice)'],
+        [['T', 'F'], 'True or false'],
         ...(test
             ? [[['→'], 'Got it'], [['←'], 'Still learning'], [['Backspace'], 'Undo the last mark']] as [string[], string][]
             : [[['←', '→'], 'Previous / next card']] as [string[], string][]),

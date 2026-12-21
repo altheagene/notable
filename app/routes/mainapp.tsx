@@ -1,8 +1,8 @@
-import type { Route } from "./+types/home";
+import type { Route } from "./+types/mainapp";
 import notable_logo from '../images/notable_logo.png'
-import { Link, NavLink, Outlet, redirect, useLoaderData, useLocation, useNavigate, useSubmit } from "react-router";
+import { Form, Link, NavLink, Outlet, redirect, useLoaderData, useLocation, useNavigate, useSubmit } from "react-router";
 import { useEffect, useRef, useState } from "react";
-import {API_URL} from '../config.js'
+import {API_URL} from '../config'
 import { ConfirmDialog, Toast } from '../components/feedback'
 
 
@@ -38,7 +38,7 @@ export async function loader({request} : Route.LoaderArgs){
     }
 }
 
-export type Me = {first_name: string, last_name: string, username: string, avatar_color: string}
+export type Me = {first_name: string, last_name: string, username: string, avatar_color: string, demo_expires_at?: string | null}
 
 export function initials(first: string, last: string, username = '') {
     const letters = `${first.trim()[0] ?? ''}${last.trim()[0] ?? ''}`
@@ -54,9 +54,11 @@ export function shouldRevalidate({formAction, defaultShouldRevalidate, currentUr
     return nextUrl.pathname.startsWith('/main/profile') || currentUrl.pathname.startsWith('/main/profile')
 }
 
-export async function action({request} : Route.ActionFunctionArgs){
+export async function action({request} : Route.ActionArgs){
     const {logout} = await import ('../sessions.server')
-    return logout(request)
+    // "Create a free account" from the demo banner logs the guest out and opens sign-up.
+    const form = await request.formData().catch(() => null)
+    return logout(request, form?.get('next') === 'signup' ? '/loginregister?type=signup' : '/')
 }
 
 export default function MainApp(){
@@ -120,6 +122,7 @@ export default function MainApp(){
                     </div>}
                     <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
                     <button type="button" onClick={createStack} disabled={creating}>New stack</button>
+                    <NavLink to="stats" onClick={() => setShowNav(false)}>Stats</NavLink>
                     <NavLink to="profile" onClick={() => setShowNav(false)}>Profile &amp; settings</NavLink>
                     <button type="button" className="library-drawer-logout"
                             onClick={() => { setShowNav(false); setConfirmLogout(true) }}>
@@ -155,6 +158,7 @@ export default function MainApp(){
                 </label>
                 <div className="library-nav-links">
                     <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
+                    <NavLink to="stats" className={navClass}>Stats</NavLink>
                     <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
                         <i className="bi bi-plus-lg" aria-hidden="true"></i>
                         New stack
@@ -162,6 +166,7 @@ export default function MainApp(){
                     <ProfileMenu me={me} onLogout={() => setConfirmLogout(true)} />
                 </div>
             </nav>}
+            {me?.demo_expires_at && !focused && <DemoBanner expires={me.demo_expires_at} />}
             <div className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
                 <Outlet context={{searchQuery}} />
             </div>
@@ -262,6 +267,9 @@ function ProfileMenu({me, onLogout}: {me: Me | null, onLogout: () => void}) {
                     <Link to="mystack" role="menuitem" className="nav-profile-item">
                         <i className="bi bi-collection" aria-hidden="true"></i>My stacks
                     </Link>
+                    <Link to="stats" role="menuitem" className="nav-profile-item">
+                        <i className="bi bi-bar-chart" aria-hidden="true"></i>Your stats
+                    </Link>
                     <div className="nav-profile-logout">
                         <button type="button" role="menuitem" className="nav-profile-item nav-profile-item-danger"
                                 onClick={() => { setOpen(false); onLogout() }}>
@@ -271,5 +279,24 @@ function ProfileMenu({me, onLogout}: {me: Me | null, onLogout: () => void}) {
                 </div>
             </>}
         </div>
+    )
+}
+
+
+/** Shown to guests from "Try the demo": what this is, when it goes, and how to keep going. */
+function DemoBanner({expires}: {expires: string}) {
+    const hours = Math.max(1, Math.round((Date.parse(expires) - Date.now()) / 3_600_000))
+    return (
+        <aside className="demo-banner" aria-label="Demo account">
+            <i className="bi bi-stars" aria-hidden="true"></i>
+            <p>
+                <strong>You’re in a demo account.</strong>{' '}
+                Try anything: it’s yours alone and resets in {Number.isFinite(hours) ? `about ${hours} hour${hours === 1 ? '' : 's'}` : 'a day'}.
+            </p>
+            <Form method="post" action="/main">
+                <input type="hidden" name="next" value="signup" />
+                <button type="submit" className="demo-banner-cta">Create a free account</button>
+            </Form>
+        </aside>
     )
 }

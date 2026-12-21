@@ -1,0 +1,33 @@
+# Render Blueprint: Notable on Render's free plan, as one service.
+# The database is TiDB Cloud Starter (free, MySQL-compatible); see README → "Deploy for free".
+services:
+  - type: web
+    name: notable
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/render.Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: EMAIL_MODE
+        value: simulate
+      # From TiDB Cloud: your cluster → Connect. You'll be asked for these on the first deploy.
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_PORT
+        value: "4000"
+      - key: MYSQL_DATABASE
+        value: notable_db
+      - key: MYSQL_SSL
+        value: "1"
+      # From openrouter.ai/keys. Leave empty to run without the AI features.
+      - key: OPENROUTER_API_KEY
+        sync: false

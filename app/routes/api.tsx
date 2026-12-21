@@ -36,11 +36,15 @@ export async function action({request, params} : Route.ActionArgs){
         )
     }
 
+    const contentType = upstream.headers.get("Content-Type") ?? "application/json"
+    const streaming = contentType.startsWith("application/x-ndjson")
     return new Response(upstream.body, {
         status: upstream.status,
         headers: {
-            "Content-Type": upstream.headers.get("Content-Type") ?? "application/json",
-            "Cache-Control": "no-store",
+            "Content-Type": contentType,
+            // no-transform: compression would hold streamed AI cards back until the end.
+            "Cache-Control": streaming ? "no-store, no-transform" : "no-store",
+            ...(streaming ? {"X-Accel-Buffering": "no"} : {}),
             "X-Content-Type-Options": "nosniff"
         }
     })

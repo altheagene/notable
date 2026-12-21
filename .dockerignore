@@ -2,3 +2,24 @@
 build
 node_modules
 README.md
+
+# Secrets never go into an image: set them as environment variables instead.
+.env
+.env.*
+!.env.example
+
+# The API has its own image (backend/Dockerfile).
+backend
+venv
+.git
+.claude
+.cursor
+.impeccable
+.tmp-preview
+
+# deploy/render.Dockerfile builds from the project root and needs these back.
+!backend
+backend/venv
+backend/.env
+backend/media
+backend/__pycache__
