@@ -7522,11 +7522,10 @@ button.library-tile {
 @media (prefers-reduced-motion: reduce) { .ng-file-spin { animation-duration: 2.4s; } }
 
 /* ---------- Landing: bolder motion ---------- */
-.landing-hero { overflow: hidden; }
 .landing-hero-copy { z-index: 1; }
 
 /* Floating cards around the hero */
-.landing-floaters { position: absolute; inset: 4.5rem 0 0; pointer-events: none; }
+.landing-floaters { position: absolute; inset: 4.5rem 0 0; overflow: hidden; pointer-events: none; }
 .landing-floater { position: absolute; display: block; }
 .landing-floater-card {
   display: grid;
@@ -7562,7 +7561,7 @@ button.library-tile {
 .landing-ribbon-track { display: flex; width: max-content; }
 .landing-ribbon-set { display: flex; flex: none; }
 .landing-ribbon-set > span { display: inline-flex; align-items: center; gap: 1.4rem; padding-right: 1.4rem; font-size: clamp(1.1rem, 2.4vw, 1.5rem); font-weight: 800; color: #16122b; white-space: nowrap; }
-.landing-ribbon-spark { width: 1.1rem; height: 1.1rem; fill: #16122b; }
+.landing-ribbon-spark { position: static; flex: none; width: 1.1rem; height: 1.1rem; fill: #16122b; }
 
 /* Full site footer */
 .landing-footer {
