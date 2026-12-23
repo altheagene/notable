@@ -20,7 +20,7 @@ def test_anyone_with_the_link_can_view(client, user):
     stack_id = make_stack(client, user)
     token = share(client, user, stack_id)
     view = client.post('/shared/view', json={'token': token}).json()   # no log-in
-    assert view['title'] == 'Biology' and view['owner'] == 'Test'
+    assert view['title'] == 'Biology' and view['owner'].startswith('u_')   # username, never a real name
     assert [c['question'] for c in view['cards']] == ['Q1', 'Q2', 'Q3']
     assert view['is_owner'] is False
     assert 'stack_id' not in view and 'user_id' not in view

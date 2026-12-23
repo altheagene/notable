@@ -1,6 +1,6 @@
 import type { Route } from "./+types/shared";
-import { useState } from "react";
-import { Form, Link, redirect, useLoaderData, useNavigation } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Form, Link, redirect, useLoaderData, useNavigation, useSearchParams } from "react-router";
 import notable_logo from '../images/notable_logo.png'
 import { Sparkle } from "../components/quizChrome";
 
@@ -16,6 +16,9 @@ type SharedStack = {
     cover_image: string
     tags: string[]
     owner: string
+    owner_color: string
+    official: boolean
+    public: boolean
     copies: number
     is_owner: boolean
     cards: SharedCard[]
@@ -30,14 +33,15 @@ export function meta({ loaderData }: Route.MetaArgs) {
         return [{ title: "Shared stack · Notable" }, { name: "robots", content: "noindex" }]
     }
     const { stack } = loaded
-    const summary = stack.description || `${stack.cards.length} flashcards shared by ${stack.owner}.`
+    const by = stack.official ? 'the Notable team' : `@${stack.owner}`
+    const summary = stack.description || `${stack.cards.length} flashcards shared by ${by}.`
     return [
         { title: `${stack.title} · Notable` },
         { name: "description", content: summary },
         { property: "og:title", content: `${stack.title}: flashcards on Notable` },
         { property: "og:description", content: summary },
-        // Links are private by default: keep them out of search engines.
-        { name: "robots", content: "noindex" },
+        // Link-only stacks stay out of search engines; stacks on Explore are public.
+        ...(stack.public ? [] : [{ name: "robots", content: "noindex" }]),
     ]
 }
 
@@ -68,6 +72,22 @@ export async function action({ request, params }: Route.ActionArgs) {
     if (!session) {
         return redirect(`/loginregister?type=login&next=${encodeURIComponent(here)}`)
     }
+    const form = await request.formData()
+    if (form.get('intent') === 'report') {
+        const response = await fetch(`${BACKEND_URL}/shared/report`, {
+            method: 'POST',
+            headers: backendHeaders(request, session),
+            body: JSON.stringify({ token: params.token, reason: form.get('reason') }),
+        }).catch(() => null)
+        if (response?.status === 401) {
+            return redirect(`/loginregister?type=login&next=${encodeURIComponent(here)}`)
+        }
+        if (!response?.ok) {
+            const body = await response?.json().catch(() => null)
+            return { reportError: typeof body?.detail === 'string' ? body.detail : "We couldn't send the report. Try again." }
+        }
+        return { reported: true }
+    }
     const response = await fetch(`${BACKEND_URL}/shared/copy`, {
         method: 'POST',
         headers: backendHeaders(request, session),
@@ -84,25 +104,38 @@ export async function action({ request, params }: Route.ActionArgs) {
     return redirect(`/main/mystack/${stack_id}?copied=1`)
 }
 
+type ActionData = { error?: string, reportError?: string, reported?: boolean } | undefined
+
 export default function Shared({ actionData }: Route.ComponentProps) {
     const data = useLoaderData<typeof loader>()
+    const [searchParams] = useSearchParams()
+    const fromExplore = searchParams.get('from') === 'explore'
     return (
         <div className="sh">
             <nav className="sh-nav">
                 <Link to="/" className="sh-brand"><img src={notable_logo} alt="Notable" /></Link>
-                <Link to="/" className="sh-nav-link">What's Notable?</Link>
+                <div className="sh-nav-links">
+                    {fromExplore
+                        ? <Link to="/explore" className="sh-nav-link" onClick={(e) => { if (window.history.length > 1) { e.preventDefault(); window.history.back() } }}>
+                            <i className="bi bi-arrow-left" aria-hidden="true"></i> Back to Explore
+                          </Link>
+                        : <Link to="/explore" className="sh-nav-link">Explore</Link>}
+                    <Link to="/" className="sh-nav-link sh-nav-about">What's Notable?</Link>
+                </div>
             </nav>
             {data.status === 'ok'
-                ? <SharedView stack={data.stack} loggedIn={data.loggedIn} error={actionData?.error} />
+                ? <SharedView stack={data.stack} loggedIn={data.loggedIn} token={data.token} actionData={actionData as ActionData} />
                 : <Unavailable reason={data.status} />}
         </div>
     )
 }
 
-function SharedView({ stack, loggedIn, error }: { stack: SharedStack, loggedIn: boolean, error?: string }) {
+function SharedView({ stack, loggedIn, token, actionData }: { stack: SharedStack, loggedIn: boolean, token: string, actionData: ActionData }) {
     const navigation = useNavigation()
-    const saving = navigation.state !== 'idle' && navigation.formMethod?.toLowerCase() === 'post'
+    const saving = navigation.state !== 'idle' && navigation.formMethod?.toLowerCase() === 'post' && navigation.formData?.get('intent') !== 'report'
     const count = stack.cards.length
+    const error = actionData?.error
+    const [reporting, setReporting] = useState(false)
     return (
         <main>
             <header className="sh-hero">
@@ -115,7 +148,13 @@ function SharedView({ stack, loggedIn, error }: { stack: SharedStack, loggedIn: 
                         <span className="sh-deck-front" style={stack.cover_image ? { backgroundImage: `url(${stack.cover_image})` } : undefined}></span>
                     </div>
                     <div className="sh-hero-text">
-                        <p className="sh-eyebrow">Shared by {stack.owner}</p>
+                        <p className="sh-eyebrow">
+                            <span className={`sh-owner-avatar${stack.official ? ' is-official' : ''}`}
+                                  style={!stack.official && stack.owner_color ? { background: stack.owner_color } : undefined}
+                                  aria-hidden="true">{stack.official ? 'N' : stack.owner.charAt(0).toUpperCase()}</span>
+                            {stack.official ? <>By the Notable team <i className="bi bi-patch-check-fill" aria-label="Official"></i></> : <>Shared by @{stack.owner}</>}
+                            {stack.public && <span className="sh-public-tag"><i className="bi bi-globe2" aria-hidden="true"></i> On Explore</span>}
+                        </p>
                         <h1>{stack.title}</h1>
                         {stack.description && <p className="sh-desc">{stack.description}</p>}
                         <p className="sh-meta">
@@ -128,6 +167,7 @@ function SharedView({ stack, loggedIn, error }: { stack: SharedStack, loggedIn: 
                         {stack.is_owner
                             ? <p className="sh-owner-note"><i className="bi bi-person-check" aria-hidden="true"></i> This is your stack. Others see it just like this.</p>
                             : <Form method="post">
+                                <input type="hidden" name="intent" value="copy" />
                                 <button type="submit" className="sh-save" disabled={saving || count === 0}>
                                     {saving ? 'Saving…' : loggedIn ? 'Save a copy to my stacks' : 'Log in to save a copy'}
                                     <span className="sh-save-chip" aria-hidden="true"><i className="bi bi-plus-lg"></i></span>
@@ -148,8 +188,67 @@ function SharedView({ stack, loggedIn, error }: { stack: SharedStack, loggedIn: 
                     : <ol className="sh-grid">
                         {stack.cards.map((card, index) => <FlipCard key={index} card={card} number={index + 1} />)}
                       </ol>}
+                {!stack.is_owner &&
+                    <p className="sh-report-row">
+                        {actionData?.reported
+                            ? <span role="status"><i className="bi bi-check-circle" aria-hidden="true"></i> Thanks. We'll take a look.</span>
+                            : <button type="button" className="sh-report" onClick={() => setReporting(true)}>
+                                <i className="bi bi-flag" aria-hidden="true"></i> Report this stack
+                              </button>}
+                    </p>}
             </section>
+            {reporting && !actionData?.reported &&
+                <ReportDialog loggedIn={loggedIn} token={token} error={actionData?.reportError} onClose={() => setReporting(false)} />}
         </main>
+    )
+}
+
+const REPORT_REASONS = [
+    { id: 'spam', label: 'Spam or advertising' },
+    { id: 'inappropriate', label: 'Offensive or inappropriate' },
+    { id: 'wrong', label: 'Lots of wrong answers' },
+    { id: 'other', label: 'Something else' },
+]
+
+function ReportDialog({ loggedIn, token, error, onClose }: { loggedIn: boolean, token: string, error?: string, onClose: () => void }) {
+    const ref = useRef<HTMLDialogElement>(null)
+    const navigation = useNavigation()
+    const sending = navigation.state !== 'idle' && navigation.formData?.get('intent') === 'report'
+    useEffect(() => { if (ref.current && !ref.current.open) ref.current.showModal() }, [])
+    return (
+        <dialog ref={ref} className="sh-dialog" aria-labelledby="report-title"
+                onCancel={(e) => { e.preventDefault(); onClose() }}
+                onClick={(e) => { if (e.target === ref.current) onClose() }}>
+            <div className="sh-dialog-head">
+                <h2 id="report-title">Report this stack</h2>
+                <button type="button" className="sh-dialog-close" aria-label="Close" onClick={onClose}><i className="bi bi-x-lg" aria-hidden="true"></i></button>
+            </div>
+            {loggedIn
+                ? <Form method="post" className="sh-report-form">
+                    <input type="hidden" name="intent" value="report" />
+                    <fieldset>
+                        <legend>What's wrong with it?</legend>
+                        {REPORT_REASONS.map((reason, index) =>
+                            <label key={reason.id} className="sh-report-reason">
+                                <input type="radio" name="reason" value={reason.id} required defaultChecked={index === 0} />
+                                {reason.label}
+                            </label>)}
+                    </fieldset>
+                    <p className="sh-dialog-note">Reports are anonymous. Stacks reported by several people come off Explore.</p>
+                    {error && <p className="sh-error" role="alert">{error}</p>}
+                    <div className="sh-dialog-foot">
+                        <button type="button" className="sh-dialog-cancel" onClick={onClose}>Cancel</button>
+                        <button type="submit" className="sh-dialog-send" disabled={sending}>{sending ? 'Sending…' : 'Send report'}</button>
+                    </div>
+                  </Form>
+                : <>
+                    <p className="sh-dialog-note">Log in to report a stack. It keeps reports honest.</p>
+                    <div className="sh-dialog-foot">
+                        <button type="button" className="sh-dialog-cancel" onClick={onClose}>Cancel</button>
+                        <Link to={`/loginregister?type=login&next=${encodeURIComponent(`/s/${token}`)}`} className="sh-dialog-send">Log in</Link>
+                    </div>
+                  </>}
+        </dialog>
     )
 }
 
@@ -194,8 +293,8 @@ function Unavailable({ reason }: { reason: 'gone' | 'busy' | 'error' }) {
             <Sparkle className="sh-spark sh-spark-a" />
             <h1>{copy.title}</h1>
             <p>{copy.body}</p>
-            <Link to="/" className="sh-save">
-                Explore Notable
+            <Link to="/explore" className="sh-save">
+                Explore stacks
                 <span className="sh-save-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
             </Link>
         </main>

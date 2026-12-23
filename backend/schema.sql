@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `avatar_color` varchar(20) DEFAULT NULL,
   `daily_goal` smallint DEFAULT NULL,
   `demo_expires_at` datetime DEFAULT NULL,
+  `is_official` tinyint NOT NULL DEFAULT 0,
   PRIMARY KEY (`user_id`),
   KEY `category_id` (`category_id`),
   KEY `users_demo_expires` (`demo_expires_at`),
@@ -54,8 +55,10 @@ CREATE TABLE IF NOT EXISTS `card_stack` (
   `tags` varchar(400) DEFAULT NULL,
   `share_token` char(22) DEFAULT NULL,
   `share_copies` int NOT NULL DEFAULT 0,
+  `published_at` datetime DEFAULT NULL,
   PRIMARY KEY (`stack_id`),
   UNIQUE KEY `card_stack_share_token` (`share_token`),
+  KEY `card_stack_visibility` (`visibility`, `published_at`),
   KEY `fk_card_stack_folder` (`folder_id`),
   KEY `user_id` (`user_id`),
   CONSTRAINT `card_stack_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_id`),
@@ -126,4 +129,25 @@ CREATE TABLE IF NOT EXISTS `user_sessions` (
   KEY `user_sessions_user` (`user_id`),
   KEY `user_sessions_expires` (`expires_at`),
   CONSTRAINT `user_sessions_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `stack_saves` (
+  `save_id` int NOT NULL AUTO_INCREMENT,
+  `stack_id` int NOT NULL,
+  `user_id` int NOT NULL,
+  `saved_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`save_id`),
+  KEY `stack_saves_stack` (`stack_id`, `saved_at`),
+  CONSTRAINT `stack_saves_stack_fk` FOREIGN KEY (`stack_id`) REFERENCES `card_stack` (`stack_id`) ON DELETE CASCADE,
+  CONSTRAINT `stack_saves_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `stack_reports` (
+  `stack_id` int NOT NULL,
+  `user_id` int NOT NULL,
+  `reason` varchar(20) NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`stack_id`, `user_id`),
+  CONSTRAINT `stack_reports_stack_fk` FOREIGN KEY (`stack_id`) REFERENCES `card_stack` (`stack_id`) ON DELETE CASCADE,
+  CONSTRAINT `stack_reports_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

@@ -23,13 +23,16 @@ export async function loader({params, request} : Route.LoaderArgs){
         tags: (jsonified[0].tags || []) as string[],
         folder_id: (jsonified[0].folder_id ?? null) as number | null,
         share_token: (jsonified[0].share_token ?? null) as string | null,
-        share_copies: Number(jsonified[0].share_copies ?? 0)
+        share_copies: Number(jsonified[0].share_copies ?? 0),
+        visibility: (jsonified[0].visibility ?? null) as Visibility
     }
 
     return myStackInfo
 }
 
 type CardType = 'basic' | 'choice' | 'truefalse'
+// null: private or link only (depending on the share link). 'hidden': taken off Explore after reports.
+type Visibility = 'public' | 'hidden' | null
 type Card = {
     card_id: number
     question: string
@@ -154,6 +157,8 @@ export default function CreateStack(){
     const [dropIndex, setDropIndex] = useState<number | null>(null)
     const [dialog, setDialog] = useState<'paste' | 'generate' | 'share' | null>(null)
     const [shareToken, setShareToken] = useState<string | null>(card_stack.share_token)
+    const [visibility, setVisibility] = useState<Visibility>(card_stack.visibility)
+    const isPublic = visibility === 'public' && Boolean(shareToken)
     const [searchParams, setSearchParams] = useSearchParams()
     const justCopied = searchParams.get('copied') === '1'
     const [openMenu, setOpenMenu] = useState<number | null>(null)
@@ -998,10 +1003,10 @@ export default function CreateStack(){
                                 />
                             </div>
                             <div className="ed-hero-actions">
-                                <button type="button" className="ed-share" onClick={() => setDialog('share')}
-                                    aria-label={shareToken ? 'Sharing is on. Manage the link' : 'Share this stack'}>
-                                    <i className={`bi ${shareToken ? 'bi-link-45deg' : 'bi-share'}`} aria-hidden="true"></i>
-                                    {shareToken ? 'Shared' : 'Share'}
+                                <button type="button" className={`ed-share${isPublic ? ' is-public' : ''}`} onClick={() => setDialog('share')}
+                                    aria-label={isPublic ? 'On Explore. Change who can see it' : shareToken ? 'Sharing is on. Change who can see it' : 'Share this stack'}>
+                                    <i className={`bi ${isPublic ? 'bi-globe2' : shareToken ? 'bi-link-45deg' : 'bi-share'}`} aria-hidden="true"></i>
+                                    {isPublic ? 'Public' : shareToken ? 'Shared' : 'Share'}
                                 </button>
                                 {hasCards
                                     ? <Link className="ed-study" to={`/main/quiz/${myStack.stack_id}`}>
@@ -1226,8 +1231,14 @@ export default function CreateStack(){
                 <ShareDialog
                     stackId={myStack.stack_id}
                     token={shareToken}
+                    visibility={visibility}
                     copies={card_stack.share_copies}
-                    onChange={setShareToken}
+                    checks={{
+                        title: Boolean(myStack.stack_title.trim()),
+                        cards: questions.length,
+                        tags: tags.length,
+                    }}
+                    onChange={(token, next) => { setShareToken(token); setVisibility(next) }}
                     onClose={() => setDialog(null)}
                 />}
             {dialog === 'paste' &&
@@ -1339,11 +1350,15 @@ function EditorDialog({title, onClose, children, footer, busy}: {
     )
 }
 
-function ShareDialog({stackId, token, copies, onChange, onClose}: {
+const PUBLISH_MIN_CARDS = 5
+
+function ShareDialog({stackId, token, visibility, copies, checks, onChange, onClose}: {
     stackId: number
     token: string | null
+    visibility: Visibility
     copies: number
-    onChange: (token: string | null) => void
+    checks: {title: boolean, cards: number, tags: number}
+    onChange: (token: string | null, visibility: Visibility) => void
     onClose: () => void
 }) {
     const [busy, setBusy] = useState(false)
@@ -1351,29 +1366,62 @@ function ShareDialog({stackId, token, copies, onChange, onClose}: {
     const [copied, setCopied] = useState(false)
     const [confirmNew, setConfirmNew] = useState(false)
     const link = token ? `${window.location.origin}/s/${token}` : ''
+    const hidden = visibility === 'hidden'
+    const level: 'private' | 'link' | 'public' = !token ? 'private' : visibility === 'public' ? 'public' : 'link'
+    const requirements = [
+        {ok: checks.title, label: 'A title'},
+        {ok: checks.cards >= PUBLISH_MIN_CARDS, label: `At least ${PUBLISH_MIN_CARDS} cards (${checks.cards} so far)`},
+        {ok: checks.tags > 0, label: 'A topic tag, like Biology or Spanish'},
+    ]
+    const canPublish = !hidden && requirements.every(item => item.ok)
 
-    async function change(mode: 'on' | 'off' | 'new') {
+    async function call(path: string, body: object): Promise<{share_token: string | null, visibility?: Visibility} | null> {
         setBusy(true)
         setError(null)
         setCopied(false)
         setConfirmNew(false)
         try {
-            const response = await fetch(`${API_URL}/sharestack`, {
+            const response = await fetch(`${API_URL}${path}`, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({stack_id: stackId, mode}),
+                body: JSON.stringify(body),
             })
-            const body = await response.json().catch(() => null)
+            const reply = await response.json().catch(() => null)
             if (!response.ok) {
-                setError(typeof body?.detail === 'string' ? body.detail : "That didn't work. Try again.")
-                return
+                setError(typeof reply?.detail === 'string' ? reply.detail : "That didn't work. Try again.")
+                return null
             }
-            onChange(body.share_token)
+            return reply
         } catch {
             setError("We couldn't reach Notable. Check your connection and try again.")
+            return null
         } finally {
             setBusy(false)
         }
+    }
+
+    async function choose(next: 'private' | 'link' | 'public') {
+        if (next === level || busy) return
+        if (next === 'public') {
+            const reply = await call('/publishstack', {stack_id: stackId, public: true})
+            if (reply) onChange(reply.share_token, 'public')
+        } else if (next === 'link') {
+            if (level === 'public') {
+                const reply = await call('/publishstack', {stack_id: stackId, public: false})
+                if (reply) onChange(reply.share_token, null)
+            } else {
+                const reply = await call('/sharestack', {stack_id: stackId, mode: 'on'})
+                if (reply) onChange(reply.share_token, visibility)
+            }
+        } else {
+            const reply = await call('/sharestack', {stack_id: stackId, mode: 'off'})
+            if (reply) onChange(null, hidden ? 'hidden' : null)
+        }
+    }
+
+    async function renew() {
+        const reply = await call('/sharestack', {stack_id: stackId, mode: 'new'})
+        if (reply) onChange(reply.share_token, visibility)
     }
 
     async function copyLink() {
@@ -1385,30 +1433,62 @@ function ShareDialog({stackId, token, copies, onChange, onClose}: {
         }
     }
 
+    const levels = [
+        {id: 'private' as const, icon: 'bi-lock', title: 'Private', body: 'Only you can see it.'},
+        {id: 'link' as const, icon: 'bi-link-45deg', title: 'Anyone with the link', body: 'People you send the link to can view it and save a copy.'},
+        {id: 'public' as const, icon: 'bi-globe2', title: 'Public on Explore', body: hidden
+            ? 'Taken off Explore after people reported it. You can still share it by link.'
+            : 'Anyone can find it on Explore, search it, and save a copy.'},
+    ]
+
     return (
         <EditorDialog
-            title={token ? 'Sharing is on' : 'Share this stack'}
+            title="Who can see this stack?"
             onClose={onClose}
             busy={busy}
-            footer={token
-                ? <>
-                    <button type="button" className="ed-share-off" onClick={() => change('off')} disabled={busy}>
-                        Stop sharing
-                    </button>
-                    <button type="button" className="ed-dialog-primary" onClick={onClose} disabled={busy}>Done</button>
-                  </>
-                : <>
-                    <span></span>
-                    <button type="button" className="ed-dialog-primary" onClick={() => change('on')} disabled={busy}>
-                        {busy ? <span className="ed-spinner" aria-hidden="true"></span> : <i className="bi bi-link-45deg" aria-hidden="true"></i>}
-                        Create a link
-                    </button>
-                  </>}
+            footer={<>
+                <span className="ed-share-saved">{copies === 0 ? '' : `Saved to ${copies} ${copies === 1 ? 'library' : 'libraries'}`}</span>
+                <button type="button" className="ed-dialog-primary" onClick={onClose} disabled={busy}>Done</button>
+            </>}
         >
-            {token ? <>
-                <p className="ed-dialog-hint">
-                    Anyone with this link can see the cards and save their own copy. Edits you make show up on the link straight away.
-                </p>
+            <div className="ed-share-levels" role="radiogroup" aria-label="Who can see this stack">
+                {levels.map(option => {
+                    const locked = option.id === 'public' && level !== 'public' && !canPublish
+                    return (
+                        <button
+                            key={option.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={level === option.id}
+                            className={`ed-share-level ed-share-level-${option.id}${level === option.id ? ' is-on' : ''}${locked ? ' is-locked' : ''}`}
+                            onClick={() => !locked && choose(option.id)}
+                            aria-disabled={locked || undefined}
+                            disabled={busy}
+                        >
+                            <span className="ed-share-level-icon" aria-hidden="true"><i className={`bi ${option.icon}`}></i></span>
+                            <span className="ed-share-level-text">
+                                <strong>{option.title}</strong>
+                                <span>{option.body}</span>
+                            </span>
+                            <span className="ed-share-level-dot" aria-hidden="true"></span>
+                        </button>
+                    )
+                })}
+            </div>
+
+            {level !== 'public' && !hidden && !canPublish &&
+                <div className="ed-share-needs">
+                    <p>To go on Explore, your stack needs:</p>
+                    <ul>
+                        {requirements.map(item =>
+                            <li key={item.label} className={item.ok ? 'is-ok' : ''}>
+                                <i className={`bi ${item.ok ? 'bi-check-circle-fill' : 'bi-circle'}`} aria-hidden="true"></i>
+                                {item.label}
+                            </li>)}
+                    </ul>
+                </div>}
+
+            {token && <>
                 <div className="ed-share-link">
                     <label className="sr-only" htmlFor="share-link">Share link</label>
                     <input id="share-link" readOnly value={link} onFocus={(e) => e.target.select()} />
@@ -1419,26 +1499,18 @@ function ShareDialog({stackId, token, copies, onChange, onClose}: {
                 </div>
                 <p className="ed-share-meta" aria-live="polite">
                     {copied ? 'Link copied. Paste it anywhere to share.' :
-                        copies === 0 ? 'No one has saved a copy yet.' :
-                        `Saved to ${copies} ${copies === 1 ? 'library' : 'libraries'} so far.`}
+                        level === 'public' ? <>It's live on <Link to="/explore" target="_blank">Explore</Link>. Edits you make show up straight away.</> :
+                        'Edits you make show up on the link straight away.'}
                 </p>
                 {confirmNew
                     ? <div className="ed-share-confirm" role="group" aria-label="Make a new link">
                         <span>The old link will stop working. People who already saved a copy keep it.</span>
-                        <button type="button" onClick={() => change('new')} disabled={busy}>Make new link</button>
+                        <button type="button" onClick={renew} disabled={busy}>Make new link</button>
                         <button type="button" onClick={() => setConfirmNew(false)} disabled={busy}>Cancel</button>
                       </div>
                     : <button type="button" className="ed-share-renew" onClick={() => setConfirmNew(true)} disabled={busy}>
                         <i className="bi bi-arrow-repeat" aria-hidden="true"></i> Make a new link
                       </button>}
-            </> : <>
-                <p className="ed-dialog-hint">
-                    Get a link that anyone can open to see these cards, even without an account. People with an account can save their own copy to study.
-                </p>
-                <ul className="ed-share-points">
-                    <li><i className="bi bi-lock" aria-hidden="true"></i> Your stack stays yours. Copies never change it.</li>
-                    <li><i className="bi bi-eye-slash" aria-hidden="true"></i> The link can't be guessed, and you can turn it off any time.</li>
-                </ul>
             </>}
             {error && <p className="ed-dialog-error" role="alert">{error}</p>}
         </EditorDialog>

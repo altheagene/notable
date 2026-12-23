@@ -107,6 +107,10 @@ async def lifespan(app):
             time.sleep(5)
     run_schema_updates()
     try:
+        seed_explore()
+    except Exception:
+        log.exception('Could not seed Explore')
+    try:
         remove_expired_demos(limit=1000)
     except Exception:
         log.exception('Could not clear expired demo accounts')
@@ -2518,7 +2522,7 @@ def get_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
     result = fetch_all(
         '''
         SELECT stack_title, stack_description, bg_color, border_color, cover_image, tags, folder_id,
-               share_token, share_copies FROM card_stack
+               share_token, share_copies, visibility FROM card_stack
         WHERE stack_id = %s AND user_id = %s
         ''',
         (stack_id, user_id)
@@ -2790,6 +2794,10 @@ def share_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
         token = row['share_token']
         if mode == 'off':
             token = None
+            # No link means nothing to open from Explore either. A stack hidden after
+            # reports keeps that mark, so switching off and on can't undo it.
+            cur.execute("UPDATE card_stack SET visibility = NULL WHERE stack_id = %s AND visibility = 'public'",
+                        (stack_id,))
         elif mode == 'new' or not token:
             token = new_share_token()
         cur.execute('UPDATE card_stack SET share_token = %s WHERE stack_id = %s', (token, stack_id))
@@ -2802,7 +2810,7 @@ def shared_stack(token):
     stack = fetch_one(
         '''
         SELECT s.stack_id, s.user_id, s.stack_title, s.stack_description, s.bg_color, s.border_color,
-               s.cover_image, s.tags, s.share_copies, u.first_name
+               s.cover_image, s.tags, s.share_copies, s.visibility, u.username, u.avatar_color, u.is_official
         FROM card_stack s JOIN users u ON u.user_id = s.user_id
         WHERE s.share_token = %s
         ''',
@@ -2834,7 +2842,11 @@ def view_shared(data: dict = Body(...), ip=Depends(client_ip), authorization: st
         'border_color': stack['border_color'] or '#5BA8DC',
         'cover_image': stack['cover_image'] or '',
         'tags': parse_tags(stack['tags']),
-        'owner': stack['first_name'] or 'A Notable user',
+        # Only the username is ever shown, never a real name or email.
+        'owner': owner_name(stack),
+        'owner_color': stack['avatar_color'] or '',
+        'official': bool(stack['is_official']),
+        'public': stack['visibility'] == 'public',
         'copies': stack['share_copies'],
         'is_owner': viewer is not None and viewer == stack['user_id'],
         'cards': [card_out(card) for card in cards],
@@ -2876,10 +2888,229 @@ def copy_shared(data: dict = Body(...), user_id: int = Depends(current_user)):
             if stack['user_id'] != user_id:
                 cur.execute('UPDATE card_stack SET share_copies = share_copies + 1 WHERE stack_id = %s',
                             (stack['stack_id'],))
+                # Dated saves are what "Trending this week" counts.
+                cur.execute('INSERT INTO stack_saves (stack_id, user_id) VALUES (%s, %s)', (stack['stack_id'], user_id))
     except Exception:
         delete_media(cover, *images)
         raise
     return {'stack_id': new_id}
+
+
+# ========================= EXPLORE ==========================
+# A shared stack can also be published to Explore, where anyone can find it. Publishing
+# needs a title, a few cards and a topic, so Explore doesn't fill up with empty stacks.
+# visibility: NULL (link only, or private when there's no link), 'public' (on Explore),
+# or 'hidden' (taken off Explore after reports; the owner can't put it back).
+PUBLISH_MIN_CARDS = 5
+PUBLISH_PER_USER = (20, 3600)
+EXPLORE_PER_IP = (300, 3600)
+EXPLORE_PAGE = 24
+REPORTS_TO_HIDE = 3
+REPORT_REASONS = ('spam', 'inappropriate', 'wrong', 'other')
+REPORTS_PER_USER = (20, 3600)
+EXPLORE_SORTS = ('trending', 'newest', 'saved')
+
+
+def owner_name(row):
+    return 'Notable team' if row.get('is_official') else (row.get('username') or 'someone')
+
+
+@app.post('/publishstack')
+def publish_stack(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Put a stack on Explore or take it off ({stack_id, public: true|false}).
+    Publishing turns on its share link too, since Explore opens stacks by link."""
+    stack_id = required(data, 'stack_id')
+    public = data.get('public') is True
+    if public:
+        refuse_in_demo(user_id, 'Publishing')
+        if rate_limited(f'publish:{user_id}', *PUBLISH_PER_USER):
+            raise HTTPException(status_code=429, detail="You've published a lot this hour. Try again later.")
+    with transaction() as cur:
+        cur.execute(
+            'SELECT stack_title, tags, share_token, visibility FROM card_stack WHERE stack_id = %s AND user_id = %s FOR UPDATE',
+            (stack_id, user_id)
+        )
+        stack = cur.fetchone()
+        if not stack:
+            raise HTTPException(status_code=404, detail='Stack not found')
+        if stack['visibility'] == 'hidden':
+            raise HTTPException(status_code=403, detail='This stack was taken off Explore after people reported it. You can still share it by link.')
+        token = stack['share_token']
+        if not public:
+            cur.execute('UPDATE card_stack SET visibility = NULL WHERE stack_id = %s', (stack_id,))
+            return {'visibility': None, 'share_token': token}
+        cur.execute('SELECT COUNT(*) AS n FROM card_stack_questions WHERE stack_id = %s', (stack_id,))
+        cards = cur.fetchone()['n']
+        missing = []
+        if not (stack['stack_title'] or '').strip():
+            missing.append('a title')
+        if cards < PUBLISH_MIN_CARDS:
+            missing.append(f'at least {PUBLISH_MIN_CARDS} cards')
+        if not parse_tags(stack['tags']):
+            missing.append('a topic tag')
+        if missing:
+            bad_request('To publish, give the stack ' + ', '.join(missing[:-1]) + (' and ' if len(missing) > 1 else '') + missing[-1] + '.')
+        token = token or new_share_token()
+        cur.execute(
+            "UPDATE card_stack SET visibility = 'public', share_token = %s, "
+            'published_at = COALESCE(published_at, UTC_TIMESTAMP()) WHERE stack_id = %s',
+            (token, stack_id)
+        )
+    return {'visibility': 'public', 'share_token': token}
+
+
+def _like_pattern(text):
+    return '%' + text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+
+
+@app.post('/explore')
+def explore(data: dict = Body(default={}), ip=Depends(client_ip)):
+    """Public stacks, for anyone (no log-in): search, one topic, a sort, and paging."""
+    if rate_limited(f'explore:{ip or "anon"}', *EXPLORE_PER_IP):
+        raise HTTPException(status_code=429, detail='Too many requests. Try again in a little while.')
+    query = ' '.join(str(data.get('q') or '').split())[:80]
+    topic = ' '.join(str(data.get('topic') or '').split())[:MAX_TAG_LENGTH]
+    sort = data.get('sort') if data.get('sort') in EXPLORE_SORTS else 'trending'
+    try:
+        offset = max(0, min(int(data.get('offset') or 0), 2000))
+    except (TypeError, ValueError):
+        offset = 0
+
+    where = ["s.visibility = 'public'", 's.share_token IS NOT NULL', 'u.demo_expires_at IS NULL']
+    args = []
+    if query:
+        where.append('(s.stack_title LIKE %s OR s.stack_description LIKE %s OR s.tags LIKE %s)')
+        args += [_like_pattern(query)] * 3
+    if topic:
+        # tags is a JSON list of strings, so a whole tag sits between quotes.
+        where.append('s.tags LIKE %s')
+        args.append(_like_pattern(json.dumps(topic, ensure_ascii=False)))
+    order = {
+        'trending': 'recent_saves DESC, s.share_copies DESC, s.published_at DESC',
+        'newest': 's.published_at DESC',
+        'saved': 's.share_copies DESC, s.published_at DESC',
+    }[sort]
+    rows = fetch_all(
+        f'''
+        SELECT s.stack_id, s.share_token, s.stack_title, s.stack_description, s.bg_color, s.border_color,
+               s.cover_image, s.tags, s.share_copies, s.published_at, u.username, u.avatar_color, u.is_official,
+               (SELECT COUNT(*) FROM card_stack_questions q WHERE q.stack_id = s.stack_id) AS card_count,
+               (SELECT q.question FROM card_stack_questions q WHERE q.stack_id = s.stack_id
+                 ORDER BY COALESCE(q.card_order, q.card_id), q.card_id LIMIT 1) AS first_question,
+               (SELECT COUNT(*) FROM stack_saves v
+                 WHERE v.stack_id = s.stack_id AND v.saved_at > UTC_TIMESTAMP() - INTERVAL 7 DAY) AS recent_saves
+        FROM card_stack s JOIN users u ON u.user_id = s.user_id
+        WHERE {' AND '.join(where)}
+        ORDER BY {order}, s.stack_id DESC
+        LIMIT %s OFFSET %s
+        ''',
+        (*args, EXPLORE_PAGE + 1, offset)
+    )
+    stacks = [{
+        'token': row['share_token'],
+        'title': row['stack_title'] or 'Untitled stack',
+        'description': row['stack_description'] or '',
+        'bg_color': row['bg_color'] or '#C5E4F8',
+        'border_color': row['border_color'] or '#5BA8DC',
+        'cover_image': row['cover_image'] or '',
+        'tags': parse_tags(row['tags']),
+        'cards': int(row['card_count']),
+        'first_question': (row['first_question'] or '')[:140],
+        'copies': int(row['share_copies']),
+        'saves_this_week': int(row['recent_saves']),
+        'owner': owner_name(row),
+        'owner_color': row['avatar_color'] or '',
+        'official': bool(row['is_official']),
+        'published_at': row['published_at'].isoformat() + 'Z' if row['published_at'] else None,
+    } for row in rows[:EXPLORE_PAGE] if row['card_count'] > 0]
+    return {'stacks': stacks, 'has_more': len(rows) > EXPLORE_PAGE, 'topics': explore_topics()}
+
+
+def explore_topics(limit=14):
+    """The most used tags on public stacks, for the topic chips. Matched ignoring case."""
+    rows = fetch_all(
+        "SELECT s.tags FROM card_stack s JOIN users u ON u.user_id = s.user_id "
+        "WHERE s.visibility = 'public' AND s.share_token IS NOT NULL AND u.demo_expires_at IS NULL "
+        'AND s.tags IS NOT NULL ORDER BY s.published_at DESC LIMIT 2000'
+    )
+    counts, names = {}, {}
+    for row in rows:
+        for tag in parse_tags(row['tags']):
+            key = tag.lower()
+            counts[key] = counts.get(key, 0) + 1
+            names.setdefault(key, tag)
+    ranked = sorted(counts, key=lambda key: (-counts[key], key))[:limit]
+    return [{'name': names[key], 'stacks': counts[key]} for key in ranked]
+
+
+@app.post('/shared/report')
+def report_shared(data: dict = Body(...), user_id: int = Depends(current_user)):
+    """Flag a shared stack. After REPORTS_TO_HIDE different people report it, it comes
+    off Explore. One report per person per stack."""
+    refuse_in_demo(user_id, 'Reporting')
+    if rate_limited(f'report:{user_id}', *REPORTS_PER_USER):
+        raise HTTPException(status_code=429, detail="You've sent a lot of reports. Try again later.")
+    reason = data.get('reason')
+    if reason not in REPORT_REASONS:
+        bad_request('Pick a reason for the report.')
+    stack = shared_stack(data.get('token'))
+    if stack['user_id'] == user_id:
+        bad_request("You can't report your own stack.")
+    with transaction() as cur:
+        cur.execute('SELECT 1 AS found FROM stack_reports WHERE stack_id = %s AND user_id = %s',
+                    (stack['stack_id'], user_id))
+        if not cur.fetchone():
+            cur.execute('INSERT INTO stack_reports (stack_id, user_id, reason) VALUES (%s, %s, %s)',
+                        (stack['stack_id'], user_id, reason))
+        cur.execute('SELECT COUNT(*) AS n FROM stack_reports WHERE stack_id = %s', (stack['stack_id'],))
+        if cur.fetchone()['n'] >= REPORTS_TO_HIDE:
+            cur.execute("UPDATE card_stack SET visibility = 'hidden' WHERE stack_id = %s AND visibility = 'public'",
+                        (stack['stack_id'],))
+            log.warning('Stack %s was taken off Explore after reports', stack['stack_id'])
+    return {'success': True}
+
+
+# Explore starts with stacks from a "Notable team" account, so it isn't empty on day one.
+EXPLORE_STACKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'explore_stacks.json')
+
+
+def seed_explore():
+    """Creates the Notable team account and its public stacks, once. The account has no
+    password or email, so nobody can log in to it."""
+    if os.getenv('EXPLORE_SEED', '1') == '0' or fetch_one('SELECT user_id FROM users WHERE is_official = 1'):
+        return
+    with open(EXPLORE_STACKS_FILE, encoding='utf-8') as f:
+        stacks = json.load(f)
+    category = fetch_one("SELECT category_id FROM user_categories WHERE category_name = 'end_users'")
+    username = 'notable' if not fetch_one("SELECT 1 AS taken FROM users WHERE username = 'notable'") else 'notable_team'
+    with transaction() as cur:
+        cur.execute(
+            "INSERT INTO users (category_id, first_name, username, avatar_color, is_official) VALUES (%s, 'Notable', %s, '#16122b', 1)",
+            (category['category_id'] if category else None, username)
+        )
+        user_id = cur.lastrowid
+        for index, stack in enumerate(stacks):
+            cur.execute(
+                'INSERT INTO card_stack (stack_title, stack_description, user_id, bg_color, border_color, tags, '
+                "share_token, visibility, published_at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'public', "
+                'UTC_TIMESTAMP() - INTERVAL %s HOUR)',
+                (stack['title'], stack['description'], user_id, stack['bg_color'], stack['border_color'],
+                 json.dumps(stack['tags'], ensure_ascii=False), new_share_token(), 3 * index)
+            )
+            stack_id = cur.lastrowid
+            rows = []
+            for order, card in enumerate(stack['cards']):
+                if isinstance(card, dict):
+                    wrong = json.dumps(card['wrong'], ensure_ascii=False) if card.get('wrong') else None
+                    rows.append((stack_id, card['q'], card['a'], order, card.get('type', 'basic'), wrong))
+                else:
+                    rows.append((stack_id, card[0], card[1], order, 'basic', None))
+            cur.executemany(
+                'INSERT INTO card_stack_questions (stack_id, question, answer, card_order, card_type, wrong_answers) '
+                'VALUES (%s, %s, %s, %s, %s, %s)',
+                rows
+            )
+    log.info('Seeded Explore with %s stacks from @%s', len(stacks), username)
 
 
 # ========================= MEDIA ============================
@@ -3109,6 +3340,47 @@ def run_schema_updates():
         # Set while "Share with a link" is on; the link is /s/<token>.
         execute('ALTER TABLE card_stack ADD COLUMN share_token CHAR(22) NULL, '
                 'ADD COLUMN share_copies INT NOT NULL DEFAULT 0, ADD UNIQUE KEY card_stack_share_token (share_token)')
+
+    if not _column('card_stack', 'published_at'):
+        # When a stack first went on Explore.
+        execute('ALTER TABLE card_stack ADD COLUMN published_at DATETIME NULL, '
+                'ADD KEY card_stack_visibility (visibility, published_at)')
+
+    if not _column('users', 'is_official'):
+        # The "Notable team" account that publishes Explore's starter stacks.
+        execute('ALTER TABLE users ADD COLUMN is_official TINYINT NOT NULL DEFAULT 0')
+
+    execute(
+        '''
+        CREATE TABLE IF NOT EXISTS stack_saves (
+            save_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            stack_id INT NOT NULL,
+            user_id INT NOT NULL,
+            saved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY stack_saves_stack (stack_id, saved_at),
+            CONSTRAINT stack_saves_stack_fk FOREIGN KEY (stack_id)
+                REFERENCES card_stack (stack_id) ON DELETE CASCADE,
+            CONSTRAINT stack_saves_user_fk FOREIGN KEY (user_id)
+                REFERENCES users (user_id) ON DELETE CASCADE
+        )
+        '''
+    )
+
+    execute(
+        '''
+        CREATE TABLE IF NOT EXISTS stack_reports (
+            stack_id INT NOT NULL,
+            user_id INT NOT NULL,
+            reason VARCHAR(20) NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (stack_id, user_id),
+            CONSTRAINT stack_reports_stack_fk FOREIGN KEY (stack_id)
+                REFERENCES card_stack (stack_id) ON DELETE CASCADE,
+            CONSTRAINT stack_reports_user_fk FOREIGN KEY (user_id)
+                REFERENCES users (user_id) ON DELETE CASCADE
+        )
+        '''
+    )
 
     if not _column('card_stack', 'cover_image'):
         execute('ALTER TABLE card_stack ADD COLUMN cover_image LONGTEXT NULL')

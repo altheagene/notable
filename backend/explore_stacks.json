@@ -1,0 +1,658 @@
+[
+ {
+  "title": "How memory works",
+  "description": "The study tricks Notable is built on.",
+  "bg_color": "#E4DCF7",
+  "border_color": "#9C88D6",
+  "tags": [
+   "Study skills",
+   "Psychology"
+  ],
+  "cards": [
+   [
+    "What is the forgetting curve?",
+    "How fast we forget new information when we don’t review it. Most is lost in the first day or two."
+   ],
+   [
+    "Who first measured the forgetting curve?",
+    "Hermann Ebbinghaus, in the 1880s."
+   ],
+   [
+    "What is spaced repetition?",
+    "Reviewing material at growing intervals, just before you would forget it."
+   ],
+   [
+    "What is active recall?",
+    "Pulling the answer out of your memory instead of rereading it."
+   ],
+   [
+    "What is the testing effect?",
+    "Retrieving information from memory strengthens it more than studying it again."
+   ],
+   [
+    "What is interleaving?",
+    "Mixing different topics or problem types in one study session."
+   ],
+   [
+    "Does cramming work for long-term memory?",
+    "Not well. The same hours spread over several days are remembered much longer."
+   ],
+   [
+    "How does sleep help you learn?",
+    "Sleep helps consolidate what you learned that day into long-term memory."
+   ],
+   [
+    "What is the Feynman technique?",
+    "Explaining a topic in simple words as if teaching it, to find the gaps in what you know."
+   ],
+   [
+    "What is elaboration?",
+    "Connecting new information to things you already know by asking how and why."
+   ]
+  ]
+ },
+ {
+  "title": "Photosynthesis",
+  "description": "How plants turn light into food.",
+  "bg_color": "#C8F0E4",
+  "border_color": "#5DBF9F",
+  "tags": [
+   "Biology",
+   "Science"
+  ],
+  "cards": [
+   [
+    "What is photosynthesis?",
+    "The process plants, algae and some bacteria use to turn light energy into chemical energy stored in glucose."
+   ],
+   [
+    "Where in the cell does photosynthesis happen?",
+    "In the chloroplasts."
+   ],
+   [
+    "What pigment absorbs light for photosynthesis?",
+    "Chlorophyll."
+   ],
+   [
+    "What are the inputs of photosynthesis?",
+    "Carbon dioxide, water and light energy."
+   ],
+   [
+    "What are the products of photosynthesis?",
+    "Glucose and oxygen."
+   ],
+   [
+    "What is the overall equation for photosynthesis?",
+    "6CO₂ + 6H₂O + light → C₆H₁₂O₆ + 6O₂"
+   ],
+   [
+    "Where do the light-dependent reactions take place?",
+    "In the thylakoid membranes of the chloroplast."
+   ],
+   [
+    "What do the light-dependent reactions produce?",
+    "ATP, NADPH and oxygen (from splitting water)."
+   ],
+   [
+    "What is the Calvin cycle?",
+    "The light-independent reactions in the stroma that use ATP and NADPH to fix CO₂ into sugar."
+   ],
+   [
+    "Which enzyme fixes carbon dioxide in the Calvin cycle?",
+    "RuBisCO."
+   ]
+  ]
+ },
+ {
+  "title": "Spanish greetings",
+  "description": "Everyday hellos, goodbyes and courtesies.",
+  "bg_color": "#FFD4C8",
+  "border_color": "#E68A72",
+  "tags": [
+   "Spanish",
+   "Languages"
+  ],
+  "cards": [
+   [
+    "Hello",
+    "Hola"
+   ],
+   [
+    "Good morning",
+    "Buenos días"
+   ],
+   [
+    "Good afternoon",
+    "Buenas tardes"
+   ],
+   [
+    "Good evening / Good night",
+    "Buenas noches"
+   ],
+   [
+    "How are you? (informal)",
+    "¿Cómo estás?"
+   ],
+   [
+    "How are you? (formal)",
+    "¿Cómo está usted?"
+   ],
+   [
+    "Nice to meet you",
+    "Mucho gusto / Encantado (Encantada)"
+   ],
+   [
+    "What is your name? (informal)",
+    "¿Cómo te llamas?"
+   ],
+   [
+    "See you later",
+    "Hasta luego"
+   ],
+   [
+    "Goodbye",
+    "Adiós"
+   ]
+  ]
+ },
+ {
+  "title": "World capitals",
+  "description": "Capital cities around the world.",
+  "bg_color": "#C5E4F8",
+  "border_color": "#5BA8DC",
+  "tags": [
+   "Geography"
+  ],
+  "cards": [
+   [
+    "What is the capital of Australia?",
+    "Canberra"
+   ],
+   [
+    "What is the capital of Canada?",
+    "Ottawa"
+   ],
+   [
+    "What is the capital of Japan?",
+    "Tokyo"
+   ],
+   [
+    "What is the capital of Brazil?",
+    "Brasília"
+   ],
+   [
+    "What is the capital of Turkey?",
+    "Ankara"
+   ],
+   [
+    "What is the capital of South Africa (seat of government)?",
+    "Pretoria (Cape Town is the legislative capital, Bloemfontein the judicial one)."
+   ],
+   [
+    "What is the capital of Egypt?",
+    "Cairo"
+   ],
+   [
+    "What is the capital of the Philippines?",
+    "Manila"
+   ],
+   [
+    "What is the capital of New Zealand?",
+    "Wellington"
+   ],
+   [
+    "What is the capital of Kenya?",
+    "Nairobi"
+   ]
+  ]
+ },
+ {
+  "title": "The solar system",
+  "description": "Planets, moons and the Sun.",
+  "bg_color": "#FFE9A8",
+  "border_color": "#E0B84A",
+  "tags": [
+   "Astronomy",
+   "Science"
+  ],
+  "cards": [
+   [
+    "Which planet is closest to the Sun?",
+    "Mercury"
+   ],
+   [
+    "Which is the largest planet?",
+    "Jupiter"
+   ],
+   [
+    "Which planet is known as the Red Planet?",
+    "Mars"
+   ],
+   [
+    "Which planet has the most famous ring system?",
+    "Saturn"
+   ],
+   [
+    "Which planet is the hottest, and why?",
+    "Venus, because its thick carbon dioxide atmosphere traps heat."
+   ],
+   [
+    "How many planets are in the solar system?",
+    "Eight"
+   ],
+   [
+    "When was Pluto reclassified as a dwarf planet?",
+    "In 2006, by the International Astronomical Union."
+   ],
+   [
+    "Which planet rotates on its side?",
+    "Uranus"
+   ],
+   [
+    "How long does sunlight take to reach Earth?",
+    "About 8 minutes (roughly 8 minutes 20 seconds)."
+   ],
+   [
+    "What lies between the orbits of Mars and Jupiter?",
+    "The asteroid belt."
+   ]
+  ]
+ },
+ {
+  "title": "Cell biology basics",
+  "description": "Parts of the cell and what they do.",
+  "bg_color": "#C8F0E4",
+  "border_color": "#5DBF9F",
+  "tags": [
+   "Biology",
+   "Science"
+  ],
+  "cards": [
+   [
+    "What is the basic unit of life?",
+    "The cell."
+   ],
+   [
+    "What does the nucleus do?",
+    "It holds the cell’s DNA and controls its activities."
+   ],
+   [
+    "Which organelle releases energy from food?",
+    "The mitochondria, through cellular respiration (making ATP)."
+   ],
+   [
+    "What do ribosomes do?",
+    "They make proteins."
+   ],
+   [
+    "What does the cell membrane do?",
+    "It controls what enters and leaves the cell."
+   ],
+   [
+    "What does the cell wall do, and which cells have one?",
+    "It supports and protects the cell. Plants, fungi and bacteria have one; animal cells don’t."
+   ],
+   [
+    "What is the difference between prokaryotic and eukaryotic cells?",
+    "Eukaryotic cells have a nucleus and membrane-bound organelles; prokaryotic cells don’t."
+   ],
+   [
+    "What does the Golgi apparatus do?",
+    "It modifies, sorts and packages proteins and lipids for transport."
+   ],
+   [
+    "What is the role of the rough endoplasmic reticulum?",
+    "It is covered in ribosomes and helps make and fold proteins."
+   ],
+   [
+    "What is the large central vacuole in plant cells for?",
+    "Storing water and keeping the cell firm (turgor pressure)."
+   ]
+  ]
+ },
+ {
+  "title": "Algebra essentials",
+  "description": "The rules you use in almost every algebra problem.",
+  "bg_color": "#FFE9A8",
+  "border_color": "#E0B84A",
+  "tags": [
+   "Math"
+  ],
+  "cards": [
+   [
+    "What is a variable?",
+    "A letter or symbol that stands for an unknown or changing number."
+   ],
+   [
+    "Solve: 2x + 6 = 14",
+    "x = 4"
+   ],
+   [
+    "What does the distributive property say?",
+    "a(b + c) = ab + ac"
+   ],
+   {
+    "q": "What is the slope in y = 3x − 5?",
+    "a": "3",
+    "type": "choice",
+    "wrong": [
+     "−5",
+     "5",
+     "−3"
+    ]
+   },
+   [
+    "What is the y-intercept of y = 3x − 5?",
+    "−5, where the line crosses the y-axis."
+   ],
+   [
+    "What is x² · x³?",
+    "x⁵ (add the exponents when multiplying the same base)."
+   ],
+   [
+    "Factor x² − 9",
+    "(x + 3)(x − 3), a difference of squares."
+   ],
+   {
+    "q": "Any non-zero number to the power 0 equals 1.",
+    "a": "True",
+    "type": "truefalse"
+   },
+   [
+    "What is the quadratic formula?",
+    "x = (−b ± √(b² − 4ac)) / 2a"
+   ],
+   [
+    "What does it mean for two lines to be parallel?",
+    "They have the same slope and never meet."
+   ]
+  ]
+ },
+ {
+  "title": "World War II key moments",
+  "description": "The turning points, in order.",
+  "bg_color": "#FFD4C8",
+  "border_color": "#E68A72",
+  "tags": [
+   "History"
+  ],
+  "cards": [
+   [
+    "When did World War II begin in Europe?",
+    "September 1, 1939, when Germany invaded Poland."
+   ],
+   [
+    "What was the Battle of Britain?",
+    "The 1940 air campaign in which the RAF stopped a German invasion of Britain."
+   ],
+   [
+    "What happened on June 22, 1941?",
+    "Germany invaded the Soviet Union (Operation Barbarossa)."
+   ],
+   [
+    "Why did the United States enter the war?",
+    "Japan attacked Pearl Harbor on December 7, 1941."
+   ],
+   {
+    "q": "Which 1942–43 battle was a major turning point on the Eastern Front?",
+    "a": "Stalingrad",
+    "type": "choice",
+    "wrong": [
+     "Kursk",
+     "Moscow",
+     "Leningrad"
+    ]
+   },
+   [
+    "What was D-Day?",
+    "The Allied landings in Normandy, France, on June 6, 1944."
+   ],
+   [
+    "What does V-E Day mark?",
+    "Victory in Europe: Germany surrendered on May 8, 1945."
+   ],
+   [
+    "When did the war end in the Pacific?",
+    "Japan announced its surrender on August 15, 1945, and signed it on September 2."
+   ],
+   {
+    "q": "The United Nations was founded before the war ended.",
+    "a": "False",
+    "type": "truefalse"
+   }
+  ]
+ },
+ {
+  "title": "Python basics",
+  "description": "First steps in Python: types, lists, loops and functions.",
+  "bg_color": "#C5E4F8",
+  "border_color": "#5BA8DC",
+  "tags": [
+   "Programming",
+   "Computer science"
+  ],
+  "cards": [
+   [
+    "How do you print text in Python?",
+    "print(\"Hello\")"
+   ],
+   {
+    "q": "What type is the value 3.14?",
+    "a": "float",
+    "type": "choice",
+    "wrong": [
+     "int",
+     "str",
+     "decimal"
+    ]
+   },
+   [
+    "How do you make a list of three numbers?",
+    "numbers = [1, 2, 3]"
+   ],
+   [
+    "What does len([4, 5, 6]) return?",
+    "3"
+   ],
+   [
+    "How do you loop over every item in a list?",
+    "for item in my_list:"
+   ],
+   [
+    "How do you define a function called greet?",
+    "def greet():"
+   ],
+   {
+    "q": "Python lists start counting at index 1.",
+    "a": "False",
+    "type": "truefalse"
+   },
+   [
+    "What is a dictionary?",
+    "A collection of key–value pairs, like {\"name\": \"Ana\", \"age\": 20}."
+   ],
+   [
+    "What does range(3) produce?",
+    "0, 1 and 2."
+   ],
+   [
+    "How do you write a comment?",
+    "Start the line with #"
+   ]
+  ]
+ },
+ {
+  "title": "French food words",
+  "description": "Order a meal in France without pointing.",
+  "bg_color": "#E4DCF7",
+  "border_color": "#9C88D6",
+  "tags": [
+   "French",
+   "Languages"
+  ],
+  "cards": [
+   [
+    "le pain",
+    "bread"
+   ],
+   [
+    "le fromage",
+    "cheese"
+   ],
+   [
+    "la pomme",
+    "apple"
+   ],
+   [
+    "l'eau",
+    "water"
+   ],
+   [
+    "le poulet",
+    "chicken"
+   ],
+   [
+    "les légumes",
+    "vegetables"
+   ],
+   [
+    "le petit-déjeuner",
+    "breakfast"
+   ],
+   [
+    "L'addition, s'il vous plaît.",
+    "The bill, please."
+   ],
+   {
+    "q": "How do you say \"I would like a coffee\"?",
+    "a": "Je voudrais un café.",
+    "type": "choice",
+    "wrong": [
+     "Je suis un café.",
+     "J'ai un café.",
+     "Je mange un café."
+    ]
+   },
+   [
+    "délicieux",
+    "delicious"
+   ]
+  ]
+ },
+ {
+  "title": "The human skeleton",
+  "description": "Major bones and what they do.",
+  "bg_color": "#C8F0E4",
+  "border_color": "#5DBF9F",
+  "tags": [
+   "Anatomy",
+   "Biology"
+  ],
+  "cards": [
+   [
+    "How many bones are in the adult human body?",
+    "206"
+   ],
+   [
+    "What is the longest bone in the body?",
+    "The femur (thigh bone)."
+   ],
+   [
+    "What does the skull protect?",
+    "The brain."
+   ],
+   [
+    "What is the scientific name for the collarbone?",
+    "The clavicle."
+   ],
+   {
+    "q": "Which bone is in the upper arm?",
+    "a": "Humerus",
+    "type": "choice",
+    "wrong": [
+     "Radius",
+     "Ulna",
+     "Tibia"
+    ]
+   },
+   [
+    "What is the smallest bone in the body?",
+    "The stapes, in the middle ear."
+   ],
+   [
+    "What are the bones of the spine called?",
+    "Vertebrae."
+   ],
+   {
+    "q": "Babies are born with more bones than adults.",
+    "a": "True",
+    "type": "truefalse"
+   },
+   [
+    "What does the rib cage protect?",
+    "The heart and lungs."
+   ],
+   [
+    "Where is the patella?",
+    "In the knee. It is the kneecap."
+   ]
+  ]
+ },
+ {
+  "title": "Periodic table: first 10 elements",
+  "description": "Symbols and numbers for hydrogen to neon.",
+  "bg_color": "#FFE9A8",
+  "border_color": "#E0B84A",
+  "tags": [
+   "Chemistry",
+   "Science"
+  ],
+  "cards": [
+   [
+    "H",
+    "Hydrogen, atomic number 1."
+   ],
+   [
+    "He",
+    "Helium, atomic number 2."
+   ],
+   [
+    "Li",
+    "Lithium, atomic number 3."
+   ],
+   [
+    "Be",
+    "Beryllium, atomic number 4."
+   ],
+   [
+    "B",
+    "Boron, atomic number 5."
+   ],
+   [
+    "C",
+    "Carbon, atomic number 6."
+   ],
+   [
+    "N",
+    "Nitrogen, atomic number 7."
+   ],
+   [
+    "O",
+    "Oxygen, atomic number 8."
+   ],
+   [
+    "F",
+    "Fluorine, atomic number 9."
+   ],
+   [
+    "Ne",
+    "Neon, atomic number 10."
+   ],
+   {
+    "q": "Helium is a noble gas.",
+    "a": "True",
+    "type": "truefalse"
+   }
+  ]
+ }
+]

@@ -156,6 +156,7 @@ export default function Landing(){
               <img src={notable_logo} alt="Notable" />
             </Link>
             <div className="landing-nav-links">
+              <Link to="/explore" className="landing-nav-how">Explore</Link>
               <a href="#how" className="landing-nav-how">How it works</a>
               <Link to="/loginregister?type=login">Log in</Link>
               <ArrowPill to="/loginregister?type=signup">Get started</ArrowPill>
@@ -305,6 +306,7 @@ export default function Landing(){
                 <h2>Product</h2>
                 <ul>
                   <li><a href="#how">How it works</a></li>
+                  <li><Link to="/explore">Explore stacks</Link></li>
                   <li><a href="#try">Try a card</a></li>
                   <li><DemoButton className="landing-footer-link">Live demo</DemoButton></li>
                 </ul>

@@ -123,6 +123,7 @@ export default function MainApp(){
                     <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
                     <button type="button" onClick={createStack} disabled={creating}>New stack</button>
                     <NavLink to="stats" onClick={() => setShowNav(false)}>Stats</NavLink>
+                    <Link to="/explore" onClick={() => setShowNav(false)}>Explore</Link>
                     <NavLink to="profile" onClick={() => setShowNav(false)}>Profile &amp; settings</NavLink>
                     <button type="button" className="library-drawer-logout"
                             onClick={() => { setShowNav(false); setConfirmLogout(true) }}>
@@ -159,6 +160,7 @@ export default function MainApp(){
                 <div className="library-nav-links">
                     <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
                     <NavLink to="stats" className={navClass}>Stats</NavLink>
+                    <Link to="/explore" className="library-nav-link">Explore</Link>
                     <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
                         <i className="bi bi-plus-lg" aria-hidden="true"></i>
                         New stack

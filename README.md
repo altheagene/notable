@@ -17,6 +17,7 @@ Making study material takes less time, so you spend more of it learning. Whether
 - **Build by hand.** The stack editor has drag-to-reorder cards, card images, tags, colours and cover images.
 - **Import.** Bring cards in from Quizlet or Anki exports, or any CSV or TSV spreadsheet.
 - **Share by link.** Turn on a private link for any stack. Anyone can view the cards; people with an account can save their own copy.
+- **Explore.** Publish a stack (a title, 5 cards and a topic tag) and anyone can find it: search, topic chips, and Trending / Newest / Most saved. Trending counts saves from the last 7 days. A "Notable team" account seeds Explore with starter stacks so it's never empty, and stacks reported by 3 people come off Explore for good. Only usernames are shown.
 - **Folders and search.** Group stacks into folders, drag stacks between them, and sort or search your library.
 
 ### Study
@@ -238,6 +239,8 @@ public/          static files
 
 ## Roadmap
 
+- Likes and public profile pages
+- Credit on copies ("Copied from @maria")
 - Cards from photos of textbook pages
 - More ways to answer: typing and matching
 - Dark mode

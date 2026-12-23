@@ -4,6 +4,7 @@ export default [
     index("routes/landing.tsx"),
     route('loginregister', 'routes/loginregister.tsx'),
     route('demo', 'routes/demo.tsx'),
+    route('explore', 'routes/explore.tsx'),
     route('s/:token', 'routes/shared.tsx'),
     route('resetpassword', 'routes/resetpassword.tsx'),
     route('api/*', 'routes/api.tsx'),
