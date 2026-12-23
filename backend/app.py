@@ -237,24 +237,53 @@ def create_session(user_id: int) -> str:
     return token
 
 
+# Every request checks its login. Remembering a confirmed login for a few seconds saves
+# a database trip on each of the requests that follow. Anything that ends sessions
+# calls sessions_changed(), so a log-out or password change still applies at once.
+SESSION_CACHE_SECONDS = 30
+SESSION_CACHE_MAX = 5000
+_session_cache = {}   # token hash -> (user_id, remember until; time.monotonic())
+_session_cache_lock = threading.Lock()
+
+
+def sessions_changed():
+    with _session_cache_lock:
+        _session_cache.clear()
+
+
 def session_user(token: str):
     if not token or len(token) > 128:
         return None
+    key = _token_hash(token)
+    now = time.monotonic()
+    with _session_cache_lock:
+        hit = _session_cache.get(key)
+    if hit and hit[1] > now:
+        return hit[0]
     row = fetch_one(
-        'SELECT user_id FROM user_sessions WHERE token_hash = %s AND expires_at > UTC_TIMESTAMP()',
-        (_token_hash(token),)
+        'SELECT user_id, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), expires_at) AS left_seconds '
+        'FROM user_sessions WHERE token_hash = %s AND expires_at > UTC_TIMESTAMP()',
+        (key,)
     )
-    return row['user_id'] if row else None
+    if not row:
+        return None
+    with _session_cache_lock:
+        if len(_session_cache) >= SESSION_CACHE_MAX:
+            _session_cache.clear()
+        _session_cache[key] = (row['user_id'], now + min(SESSION_CACHE_SECONDS, int(row['left_seconds'] or 0)))
+    return row['user_id']
 
 
 def revoke_session(token: str):
     if token:
         execute('DELETE FROM user_sessions WHERE token_hash = %s', (_token_hash(token),))
+        sessions_changed()
 
 
 def revoke_all_sessions(user_id: int):
     """End every session for a user (for "log out everywhere" and password changes)."""
     execute('DELETE FROM user_sessions WHERE user_id = %s', (user_id,))
+    sessions_changed()
 
 
 def bearer_token(authorization: str) -> str:
@@ -962,6 +991,7 @@ def reset_password(background: BackgroundTasks, data: dict = Body(...), ip=Depen
         cur.execute('UPDATE users SET user_password = %s WHERE user_id = %s',
                     (hash_password(password), row['user_id']))
         cur.execute('DELETE FROM user_sessions WHERE user_id = %s', (row['user_id'],))
+    sessions_changed()
 
     clear(f"login_fail:user:{(row['username'] or '').lower()}")
     background.add_task(send_password_changed_email, row['email'])
@@ -1068,6 +1098,7 @@ def erase_user(user_id):
         cur.execute('DELETE FROM card_stack WHERE user_id = %s', (user_id,))
         cur.execute('DELETE FROM folders WHERE user_id = %s', (user_id,))
         cur.execute('DELETE FROM users WHERE user_id = %s', (user_id,))
+    sessions_changed()
     delete_media(*media)
 
 
@@ -1961,6 +1992,7 @@ def change_password(background: BackgroundTasks, data: dict = Body(...),
         # Every other device has to log in again; this one stays logged in.
         cur.execute('DELETE FROM user_sessions WHERE user_id = %s AND token_hash <> %s',
                     (user_id, _token_hash(bearer_token(authorization))))
+    sessions_changed()
     background.add_task(send_password_changed_email, user['email'])
     return {'success': True}
 
@@ -2026,6 +2058,7 @@ def logout_others(user_id: int = Depends(current_user), authorization: str = Hea
     """Ends every session except the one making this request."""
     execute('DELETE FROM user_sessions WHERE user_id = %s AND token_hash <> %s',
             (user_id, _token_hash(bearer_token(authorization))))
+    sessions_changed()
     return {'success': True}
 
 
@@ -2235,10 +2268,20 @@ DAILY_GOALS = (10, 20, 30, 50)  # cards a day someone can aim for
 DEFAULT_DAILY_GOAL = 20
 
 
-def daily_progress(user_id, today):
-    """Cards studied today against the daily goal, the streak, and the last 7 days."""
-    user = fetch_one('SELECT daily_goal FROM users WHERE user_id = %s', (user_id,))
-    goal = (user or {}).get('daily_goal') or DEFAULT_DAILY_GOAL
+def study_days(user_id):
+    """Every date this user studied on, for streaks."""
+    return [row['day'] for row in fetch_all(
+        'SELECT DISTINCT DATE(finished_at) AS day FROM study_sessions WHERE user_id = %s', (user_id,)
+    )]
+
+
+def daily_progress(user_id, today, goal=None):
+    """Cards studied today against the daily goal, the streak, and the last 7 days.
+    Pass goal when the caller already has it, to save a query."""
+    if goal is None:
+        user = fetch_one('SELECT daily_goal FROM users WHERE user_id = %s', (user_id,))
+        goal = (user or {}).get('daily_goal')
+    goal = goal or DEFAULT_DAILY_GOAL
     week_start = today - timedelta(days=6)
     rows = fetch_all(
         '''
@@ -2248,9 +2291,7 @@ def daily_progress(user_id, today):
         (user_id, week_start)
     )
     by_day = {row['day']: int(row['cards'] or 0) for row in rows}
-    days = [row['day'] for row in fetch_all(
-        'SELECT DISTINCT DATE(finished_at) AS day FROM study_sessions WHERE user_id = %s', (user_id,)
-    )]
+    days = study_days(user_id)
     return {
         'goal': int(goal),
         'today_cards': by_day.get(today, 0),
@@ -2318,18 +2359,13 @@ def stats(user_id: int = Depends(current_user)):
         '''
         SELECT COALESCE(SUM(interval_days < 7), 0) AS learning,
                COALESCE(SUM(interval_days >= 7 AND interval_days < %s), 0) AS settling,
-               COALESCE(SUM(interval_days >= %s), 0) AS known
+               COALESCE(SUM(interval_days >= %s), 0) AS known,
+               (SELECT COUNT(*) FROM card_stack_questions q JOIN card_stack c ON c.stack_id = q.stack_id
+                LEFT JOIN card_schedule s2 ON s2.card_id = q.card_id AND s2.user_id = %s
+                WHERE c.user_id = %s AND s2.card_id IS NULL) AS new_cards
         FROM card_schedule WHERE user_id = %s
         ''',
-        (KNOWN_GAP_DAYS, KNOWN_GAP_DAYS, user_id)
-    )
-    new = fetch_one(
-        '''
-        SELECT COUNT(*) AS cards FROM card_stack_questions q JOIN card_stack c ON c.stack_id = q.stack_id
-        LEFT JOIN card_schedule s ON s.card_id = q.card_id AND s.user_id = %s
-        WHERE c.user_id = %s AND s.card_id IS NULL
-        ''',
-        (user_id, user_id)
+        (KNOWN_GAP_DAYS, KNOWN_GAP_DAYS, user_id, user_id, user_id)
     )
     weakest = fetch_all(
         '''
@@ -2352,12 +2388,12 @@ def stats(user_id: int = Depends(current_user)):
             'minutes': round(int(totals['seconds']) / 60),
             'days': int(totals['days']),
         },
-        'streak': daily_progress(user_id, today)['streak'],
+        'streak': study_streak(study_days(user_id)),
         'forecast': [
             {'day': (today + timedelta(days=i)).isoformat(), 'cards': due_by_day.get(today + timedelta(days=i), 0)}
             for i in range(FORECAST_DAYS)
         ],
-        'stages': {'new': int(new['cards']), 'learning': int(stages['learning']),
+        'stages': {'new': int(stages['new_cards']), 'learning': int(stages['learning']),
                    'settling': int(stages['settling']), 'known': int(stages['known'])},
         'weakest': [
             {'card_id': row['card_id'], 'question': row['question'], 'stack_id': row['stack_id'],
@@ -2384,23 +2420,21 @@ def review_summary(user_id: int = Depends(current_user)):
         ''',
         (user_id, today)
     )
+    # Totals, the next day with cards due, and the daily goal, in one trip.
     totals = fetch_one(
         '''
-        SELECT COUNT(*) AS scheduled, COALESCE(SUM(interval_days >= %s), 0) AS known
+        SELECT COUNT(*) AS scheduled, COALESCE(SUM(interval_days >= %s), 0) AS known,
+               (SELECT daily_goal FROM users WHERE user_id = %s) AS goal,
+               MIN(CASE WHEN due_on > %s THEN due_on END) AS next_day,
+               COALESCE(SUM(due_on = (SELECT MIN(due_on) FROM card_schedule WHERE user_id = %s AND due_on > %s)), 0) AS next_cards
         FROM card_schedule WHERE user_id = %s
         ''',
-        (KNOWN_GAP_DAYS, user_id)
+        (KNOWN_GAP_DAYS, user_id, today, user_id, today, user_id)
     )
-    upcoming = fetch_one(
-        '''
-        SELECT due_on, COUNT(*) AS cards FROM card_schedule
-        WHERE user_id = %s AND due_on > %s GROUP BY due_on ORDER BY due_on LIMIT 1
-        ''',
-        (user_id, today)
-    )
+    upcoming = {'due_on': totals['next_day'], 'cards': totals['next_cards']} if totals['next_day'] else None
     due = sum(int(row['due']) for row in stacks)
     return {
-        **daily_progress(user_id, today),
+        **daily_progress(user_id, today, totals['goal']),
         'due': due,
         'session': min(due, REVIEW_SESSION_MAX),
         'stacks': [

@@ -73,3 +73,12 @@ def test_repeated_wrong_passwords_are_locked_out(client):
         client.post('/verifylogin', headers=ip, json={'username': username, 'user_password': 'guess'})
     locked = client.post('/verifylogin', headers=ip, json={'username': username, 'user_password': PASSWORD})
     assert locked.status_code == 429
+
+
+def test_logging_out_other_devices_applies_at_once(client):
+    username = signup(client)
+    laptop, phone = login(client, username), login(client, username)
+    assert client.post('/getstacks', headers=phone).status_code == 200   # phone's login is now remembered
+    client.post('/logout_others', headers=laptop).raise_for_status()
+    assert client.post('/getstacks', headers=phone).status_code == 401
+    assert client.post('/getstacks', headers=laptop).status_code == 200

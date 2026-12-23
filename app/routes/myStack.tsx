@@ -1,6 +1,6 @@
 import type { Route } from "./+types/myStack";
 import { useState, useRef, useEffect, type FormEvent, type ReactNode, type DragEvent } from "react"
-import { Link, useLoaderData, useNavigate, useOutletContext, useSearchParams } from "react-router"
+import { Link, useLoaderData, useNavigate, useOutletContext, useRouteLoaderData, useSearchParams } from "react-router"
 import {API_URL, LIMITS} from '../config'
 import { AiGenerator, type AiSource, type DraftCard } from '../components/aiGenerator'
 
@@ -16,11 +16,13 @@ export async function loader({request} : Route.LoaderArgs){
             return fallback
         }
     }
-    const [me, review] = await Promise.all([
-        softly<{first_name?: string} | null>('/me', null),
+    // Everything the page shows, fetched at once. (The name comes from the layout's loader.)
+    const [review, stacks, folders] = await Promise.all([
         softly<ReviewSummary | null>('/reviewsummary', null),
+        softly<Stack[] | null>('/getstacks', null),
+        softly<{response: Folder[]} | null>('/getfolders', null),
     ])
-    return {firstName: String(me?.first_name ?? '').trim(), review}
+    return {review, stacks, folders: folders?.response ?? null}
 }
 
 export type ReviewSummary = {
@@ -156,15 +158,18 @@ function Sparkle({className}: {className: string}) {
 
 export default function MyFlashcards(){
     const navigate = useNavigate()
-    const {firstName, review} = useLoaderData<typeof loader>()
+    const loaded = useLoaderData<typeof loader>()
+    const {review} = loaded
+    const layout = useRouteLoaderData('routes/mainapp') as {me?: {first_name?: string} | null} | undefined
+    const firstName = String(layout?.me?.first_name ?? '').trim()
     const {searchQuery = ""} = useOutletContext<{searchQuery?: string}>() ?? {}
     const [searchParams, setSearchParams] = useSearchParams()
     const defaultColors = {
         bg_color: '#C5E4F8',
         border_color: '#5BA8DC'
     }
-    const [folders, setFolders] = useState<Folder[]>()
-    const [stacks, setStacks] = useState<Stack[]>()
+    const [folders, setFolders] = useState<Folder[] | undefined>(loaded.folders ?? undefined)
+    const [stacks, setStacks] = useState<Stack[] | undefined>(loaded.stacks ?? undefined)
     const [loadError, setLoadError] = useState(false)
     const [dialog, setDialog] = useState<Dialog | null>(null)
     // "Create with AI" dialog: open on the topic or notes tab, optionally with a topic filled in.
@@ -219,7 +224,11 @@ export default function MyFlashcards(){
         post('/getstacks', {}).then(setStacks).catch(() => { setStacks([]); setLoadError(true) })
         post('/getfolders', {}).then(data => setFolders(data.response)).catch(() => { setFolders([]); setLoadError(true) })
     }
-    useEffect(loadLibrary, [])
+    // The loader normally brings both lists; fetch here only what it couldn't get.
+    useEffect(() => {
+        if (loaded.stacks && loaded.folders) return
+        loadLibrary()
+    }, [])
 
     // ==============================DERIVED STATE==================================
 

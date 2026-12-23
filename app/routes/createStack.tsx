@@ -11,7 +11,17 @@ export async function loader({params, request} : Route.LoaderArgs){
     const user_id = await getUserId(request)
     const stack_id = params.stackid
 
-    const jsonified = await backendFetch(request, '/getstack', {stack_id: stack_id})
+    // The stack, its cards and the folder list, fetched at once. Cards and folders are
+    // allowed to fail: the page then fetches them itself.
+    const soft = (path: string, body: object) => backendFetch(request, path, body).catch(error => {
+        if (error instanceof Response && error.status >= 300 && error.status < 400) throw error
+        return null
+    })
+    const [jsonified, cards, folderList] = await Promise.all([
+        backendFetch(request, '/getstack', {stack_id: stack_id}),
+        soft('/getcards', {stack_id: stack_id}),
+        soft('/getfolders', {}),
+    ])
     const myStackInfo = {
         stack_title : jsonified[0].stack_title,
         stack_description: jsonified[0].stack_description,
@@ -27,7 +37,11 @@ export async function loader({params, request} : Route.LoaderArgs){
         visibility: (jsonified[0].visibility ?? null) as Visibility
     }
 
-    return myStackInfo
+    return {
+        ...myStackInfo,
+        cards: Array.isArray(cards) ? cards as Card[] : null,
+        folders: Array.isArray(folderList?.response) ? folderList.response as Folder[] : null,
+    }
 }
 
 type CardType = 'basic' | 'choice' | 'truefalse'
@@ -139,7 +153,7 @@ export default function CreateStack(){
     }
 
     const [tags, setTags] = useState<string[]>(card_stack.tags);
-    const [folders, setFolders] = useState<Folder[]>([])
+    const [folders, setFolders] = useState<Folder[]>(card_stack.folders ?? [])
     const [folderId, setFolderId] = useState<number | null>(card_stack.folder_id)
     // The card nearest the top of the page, highlighted in the number rail.
     const mainRef = useRef<HTMLDivElement>(null)
@@ -149,8 +163,8 @@ export default function CreateStack(){
     const [toast, setToast] = useState<Toast | null>(null)
     // After adding or moving a card, which control to focus once it renders.
     const [focusTarget, setFocusTarget] = useState<{card_id: number, selector: string, block: ScrollLogicalPosition} | null>(null)
-    const [questions, setQuestions] = useState<Card[]>([])
-    const [cardsLoaded, setCardsLoaded] = useState(false)
+    const [questions, setQuestions] = useState<Card[]>(card_stack.cards ?? [])
+    const [cardsLoaded, setCardsLoaded] = useState(card_stack.cards !== null)
     const [selectedCard, setSelectedCard] = useState<number | null>(null)
     const [gleamCard, setGleamCard] = useState<number | null>(null)
     const [dragIndex, setDragIndex] = useState<number | null>(null)
@@ -835,8 +849,9 @@ export default function CreateStack(){
         }, 1500)
     }, [myStack.stack_title, myStack.stack_description])
 
-    //Get cards
+    // Cards, if the loader couldn't get them.
     useEffect(() => {
+        if (card_stack.cards !== null) return
         async function getCards(){
             try {
                 const response = await fetch(`${API_URL}/getcards`,
@@ -858,8 +873,9 @@ export default function CreateStack(){
         getCards()
     }, [])
 
-    // Folders for the folder picker.
+    // Folders for the folder picker, if the loader couldn't get them.
     useEffect(() => {
+        if (card_stack.folders !== null) return
         fetch(`${API_URL}/getfolders`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
             .then(response => response.ok ? response.json() : null)
             .then(result => { if (Array.isArray(result?.response)) setFolders(result.response) })

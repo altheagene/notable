@@ -1,28 +1,37 @@
 """MySQL access for the Notable API.
 
-One shared connection pool. Every call runs inside a transaction that is
-committed on success and rolled back on error, and errors are raised instead
-of being swallowed, so callers (and the HTTP client) see real failures.
+A small pool of connections. Reads run as one round trip each (autocommit, no
+ping, no session reset); writes that need several statements run inside
+transaction(), which commits on success and rolls back on error. Errors are
+raised instead of being swallowed, so callers (and the HTTP client) see real
+failures.
+
+Why not mysql-connector's own pool: on every checkout it pings the server, and on
+every return it resets the session and sets the time zone again, so one query cost
+four or five round trips. With the database in another region that was most of
+each page's load time.
 """
 import os
+import queue
 import threading
+import time
 from contextlib import contextmanager
 
 from dotenv import load_dotenv
-from mysql.connector import pooling
+import mysql.connector
+from mysql.connector import errors as mysql_errors
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 DATABASE = os.getenv('MYSQL_DATABASE', 'notable_db')
 
-# mysql-connector caps a pool at 32 connections, and get_connection() fails
-# immediately when the pool is empty. The semaphore makes callers wait for a
-# free connection instead.
 POOL_SIZE = int(os.getenv('MYSQL_POOL_SIZE', '10'))
 POOL_WAIT_SECONDS = 10
+# A connection idle for longer than this is checked with a ping before use, in case
+# the server (or a proxy in between) closed it. Busy connections skip the ping.
+IDLE_PING_SECONDS = 30
 
-_pool = None
-_pool_lock = threading.Lock()
+_idle = queue.LifoQueue()   # (connection, last_used) pairs; most recently used first
 _slots = threading.BoundedSemaphore(POOL_SIZE)
 
 
@@ -46,54 +55,106 @@ def _tls_options():
     }
 
 
-def _get_pool():
-    global _pool
-    if _pool is None:
-        with _pool_lock:
-            if _pool is None:
-                _pool = pooling.MySQLConnectionPool(
-                    pool_name='notable',
-                    pool_size=POOL_SIZE,
-                    host=os.getenv('MYSQL_HOST', 'localhost'),
-                    port=int(os.getenv('MYSQL_PORT', '3306')),
-                    user=os.environ['MYSQL_USER'],
-                    password=os.environ['MYSQL_PASSWORD'],
-                    database=DATABASE,
-                    # Times are stored in UTC. This makes CURRENT_TIMESTAMP defaults
-                    # UTC too, whatever time zone the database server runs in.
-                    time_zone='+00:00',
-                    **_tls_options(),
-                )
-    return _pool
+def _connect():
+    return mysql.connector.connect(
+        host=os.getenv('MYSQL_HOST', 'localhost'),
+        port=int(os.getenv('MYSQL_PORT', '3306')),
+        user=os.environ['MYSQL_USER'],
+        password=os.environ['MYSQL_PASSWORD'],
+        database=DATABASE,
+        # Times are stored in UTC. This makes CURRENT_TIMESTAMP defaults UTC too,
+        # whatever time zone the database server runs in. Set once per connection.
+        time_zone='+00:00',
+        autocommit=True,
+        **_tls_options(),
+    )
+
+
+def _checkout():
+    """A live connection: a recently used one as is, an idle one after a ping, or a new one."""
+    while True:
+        try:
+            conn, last_used = _idle.get_nowait()
+        except queue.Empty:
+            return _connect()
+        if time.monotonic() - last_used < IDLE_PING_SECONDS:
+            return conn
+        try:
+            conn.ping(reconnect=False)
+            return conn
+        except mysql_errors.Error:
+            _discard(conn)   # closed while idle; try the next one
+
+
+def _discard(conn):
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+@contextmanager
+def _connection():
+    """Borrow a connection, waiting for a free slot if all POOL_SIZE are in use."""
+    if not _slots.acquire(timeout=POOL_WAIT_SECONDS):
+        raise PoolTimeout('Timed out waiting for a database connection')
+    conn = None
+    try:
+        conn = _checkout()
+        yield conn
+    except mysql_errors.Error:
+        # After a database error the connection's state is unknown: don't reuse it.
+        # (Other errors, like a 400 raised mid-transaction, leave it rolled back and fine.)
+        if conn is not None:
+            _discard(conn)
+            conn = None
+        raise
+    finally:
+        if conn is not None:
+            _idle.put((conn, time.monotonic()))
+        _slots.release()
 
 
 @contextmanager
 def transaction():
     """Yield a dictionary cursor; commit if the block succeeds, roll back if it raises."""
-    if not _slots.acquire(timeout=POOL_WAIT_SECONDS):
-        raise PoolTimeout('Timed out waiting for a database connection')
-    try:
-        conn = _get_pool().get_connection()
+    with _connection() as conn:
+        conn.start_transaction()
+        cursor = conn.cursor(dictionary=True)
         try:
-            cursor = conn.cursor(dictionary=True)
+            yield cursor
+            conn.commit()
+        except BaseException:
             try:
-                yield cursor
-                conn.commit()
-            except BaseException:
                 conn.rollback()
-                raise
-            finally:
-                cursor.close()
+            except Exception:
+                pass
+            raise
         finally:
-            conn.close()  # returns the connection to the pool
-    finally:
-        _slots.release()
+            cursor.close()
+
+
+def _run(sql, params, read):
+    """One statement on its own (autocommit), as a single round trip. A read that
+    hits a connection the server had dropped is tried once more on a fresh one."""
+    for attempt in (1, 2):
+        try:
+            with _connection() as conn:
+                cursor = conn.cursor(dictionary=True)
+                try:
+                    cursor.execute(sql, params)
+                    if read:
+                        return cursor.fetchall()
+                    return cursor.rowcount, cursor.lastrowid
+                finally:
+                    cursor.close()
+        except (mysql_errors.OperationalError, mysql_errors.InterfaceError):
+            if not read or attempt == 2:
+                raise
 
 
 def fetch_all(sql, params=()):
-    with transaction() as cur:
-        cur.execute(sql, params)
-        return cur.fetchall()
+    return _run(sql, params, read=True)
 
 
 def fetch_one(sql, params=()):
@@ -103,9 +164,7 @@ def fetch_one(sql, params=()):
 
 def execute(sql, params=()):
     """Run one write. Returns (rowcount, lastrowid)."""
-    with transaction() as cur:
-        cur.execute(sql, params)
-        return cur.rowcount, cur.lastrowid
+    return _run(sql, params, read=False)
 
 
 def execute_many(sql, rows):

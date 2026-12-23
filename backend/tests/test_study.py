@@ -38,3 +38,15 @@ def test_daily_goal(client, user):
     client.post('/dailygoal', headers=user, json={'goal': 30}).raise_for_status()
     assert client.post('/reviewsummary', headers=user).json()['goal'] == 30
     assert client.post('/dailygoal', headers=user, json={'goal': 7}).status_code == 400
+
+
+def test_summary_says_when_cards_are_next_due(client, user):
+    stack_id = make_stack(client, user)
+    cards = client.post('/getcards', headers=user, json={'stack_id': stack_id}).json()
+    marks = [{'card_id': c['card_id'], 'correct': True} for c in cards]
+    client.post('/recordstudy', headers=user, json={
+        'stack_id': stack_id, 'correct': 3, 'total': 3, 'seconds': 30, 'marks': marks}).raise_for_status()
+    summary = client.post('/reviewsummary', headers=user).json()
+    assert summary['due'] == 0 and summary['scheduled'] == 3
+    assert summary['next']['cards'] == 3 and summary['next']['day'] > summary['today']
+    assert summary['goal'] == 20                                   # the default goal
