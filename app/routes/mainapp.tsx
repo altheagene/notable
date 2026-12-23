@@ -21,7 +21,9 @@ export async function loader({request} : Route.LoaderArgs){
         // Explore is public: logged out, it lives at /explore instead.
         const url = new URL(request.url)
         if (url.pathname.startsWith('/main/explore')) return redirect(`/explore${url.search}`)
-        if (url.pathname.startsWith('/main/s/')) return redirect(`${url.pathname.slice('/main'.length)}${url.search}`)
+        if (url.pathname.startsWith('/main/s/') || url.pathname.startsWith('/main/u/')) {
+            return redirect(`${url.pathname.slice('/main'.length)}${url.search}`)
+        }
         return redirect('/')
     }
 

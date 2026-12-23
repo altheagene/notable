@@ -2977,6 +2977,8 @@ def view_shared(data: dict = Body(...), ip=Depends(client_ip), authorization: st
         'tags': parse_tags(stack['tags']),
         # Only the username is ever shown, never a real name or email.
         'owner': owner_name(stack),
+        # For the link to their profile, which exists only while they have a public stack.
+        'username': stack['username'] if stack['visibility'] == 'public' else '',
         'owner_color': stack['avatar_color'] or '',
         'official': bool(stack['is_official']),
         'public': stack['visibility'] == 'public',
@@ -3109,20 +3111,45 @@ def explore(data: dict = Body(default={}), ip=Depends(client_ip)):
     except (TypeError, ValueError):
         offset = 0
 
-    where = ["s.visibility = 'public'", 's.share_token IS NOT NULL', 'u.demo_expires_at IS NULL']
-    args = []
-    if query:
+    where, args = [], []
+    # "@maria" looks for stacks by creators whose username starts with maria.
+    by_creator = query.startswith('@')
+    name = query.lstrip('@').strip()
+    if by_creator and name:
+        where.append('u.username LIKE %s')
+        args.append(_prefix_pattern(name))
+    elif query:
         where.append('(s.stack_title LIKE %s OR s.stack_description LIKE %s OR s.tags LIKE %s)')
         args += [_like_pattern(query)] * 3
     if topic:
         # tags is a JSON list of strings, so a whole tag sits between quotes.
         where.append('s.tags LIKE %s')
         args.append(_like_pattern(json.dumps(topic, ensure_ascii=False)))
+    stacks, has_more = public_stacks(where, args, sort, EXPLORE_PAGE, offset)
+    # Creators whose name matches, shown above the stacks on the first page of a search.
+    creators = find_creators(name) if name and offset == 0 else []
+    return {'stacks': stacks, 'has_more': has_more, 'topics': explore_topics(), 'creators': creators}
+
+
+# What makes a stack (and its creator) visible on Explore and on profiles.
+PUBLIC_STACK = "s.visibility = 'public' AND s.share_token IS NOT NULL AND u.demo_expires_at IS NULL"
+CREATOR_RESULTS = 6
+PROFILE_STACKS_MAX = 60
+
+
+def _prefix_pattern(text):
+    """A LIKE pattern for names starting with text (wildcards in text taken literally)."""
+    return _like_pattern(text)[1:]   # drop the leading %
+
+
+def public_stacks(where, args, sort='newest', limit=EXPLORE_PAGE, offset=0):
+    """Public stacks matching extra conditions, as Explore tiles. Returns (stacks, has_more)."""
     order = {
         'trending': 'recent_saves DESC, s.share_copies DESC, s.published_at DESC',
         'newest': 's.published_at DESC',
         'saved': 's.share_copies DESC, s.published_at DESC',
     }[sort]
+    conditions = ' AND '.join([PUBLIC_STACK, *where])
     rows = fetch_all(
         f'''
         SELECT s.stack_id, s.share_token, s.stack_title, s.stack_description, s.bg_color, s.border_color,
@@ -3133,11 +3160,11 @@ def explore(data: dict = Body(default={}), ip=Depends(client_ip)):
                (SELECT COUNT(*) FROM stack_saves v
                  WHERE v.stack_id = s.stack_id AND v.saved_at > UTC_TIMESTAMP() - INTERVAL 7 DAY) AS recent_saves
         FROM card_stack s JOIN users u ON u.user_id = s.user_id
-        WHERE {' AND '.join(where)}
+        WHERE {conditions}
         ORDER BY {order}, s.stack_id DESC
         LIMIT %s OFFSET %s
         ''',
-        (*args, EXPLORE_PAGE + 1, offset)
+        (*args, limit + 1, offset)
     )
     stacks = [{
         'token': row['share_token'],
@@ -3152,11 +3179,63 @@ def explore(data: dict = Body(default={}), ip=Depends(client_ip)):
         'copies': int(row['share_copies']),
         'saves_this_week': int(row['recent_saves']),
         'owner': owner_name(row),
+        'username': row['username'] or '',
         'owner_color': row['avatar_color'] or '',
         'official': bool(row['is_official']),
         'published_at': row['published_at'].isoformat() + 'Z' if row['published_at'] else None,
-    } for row in rows[:EXPLORE_PAGE] if row['card_count'] > 0]
-    return {'stacks': stacks, 'has_more': len(rows) > EXPLORE_PAGE, 'topics': explore_topics()}
+    } for row in rows[:limit] if row['card_count'] > 0]
+    return stacks, len(rows) > limit
+
+
+def find_creators(name):
+    """People with at least one public stack whose username starts with name.
+    Nobody else can be found: an account is only visible once it publishes."""
+    rows = fetch_all(
+        f'''
+        SELECT u.username, u.avatar_color, u.is_official, COUNT(*) AS stacks, COALESCE(SUM(s.share_copies), 0) AS saves
+        FROM card_stack s JOIN users u ON u.user_id = s.user_id
+        WHERE {PUBLIC_STACK} AND u.username LIKE %s
+        GROUP BY u.user_id, u.username, u.avatar_color, u.is_official
+        ORDER BY saves DESC, stacks DESC, u.username
+        LIMIT %s
+        ''',
+        (_prefix_pattern(name), CREATOR_RESULTS)
+    )
+    return [creator_card(row) for row in rows]
+
+
+def creator_card(row):
+    return {
+        'username': row['username'],
+        'name': owner_name(row),
+        'color': row['avatar_color'] or '',
+        'official': bool(row['is_official']),
+        'stacks': int(row['stacks']),
+        'saves': int(row['saves']),
+    }
+
+
+@app.post('/creator')
+def creator(data: dict = Body(default={}), ip=Depends(client_ip)):
+    """A creator's public profile: their public stacks and how often they were saved.
+    Public, no log-in. Accounts without a public stack have no profile (404)."""
+    if rate_limited(f'explore:{ip or "anon"}', *EXPLORE_PER_IP):
+        raise HTTPException(status_code=429, detail='Too many requests. Try again in a little while.')
+    username = str(data.get('username') or '').strip().lstrip('@')[:64]
+    row = fetch_one(
+        f'''
+        SELECT u.user_id, u.username, u.avatar_color, u.is_official, COUNT(*) AS stacks,
+               COALESCE(SUM(s.share_copies), 0) AS saves
+        FROM card_stack s JOIN users u ON u.user_id = s.user_id
+        WHERE {PUBLIC_STACK} AND u.username = %s
+        GROUP BY u.user_id, u.username, u.avatar_color, u.is_official
+        ''',
+        (username,)
+    ) if username else None
+    if not row:
+        raise HTTPException(status_code=404, detail='No one by that name has shared a public stack.')
+    stacks, _ = public_stacks(['u.user_id = %s'], [row['user_id']], 'newest', PROFILE_STACKS_MAX)
+    return {**creator_card(row), 'stack_list': stacks}
 
 
 def explore_topics(limit=14):

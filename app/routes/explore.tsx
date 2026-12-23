@@ -8,7 +8,7 @@ import { Sparkle } from "../components/quizChrome";
 // Explore: public stacks from everyone, for anyone (no log-in needed).
 // Search, topic and sort live in the URL, so any view can be linked to.
 
-type ExploreStack = {
+export type ExploreStack = {
     token: string
     title: string
     description: string
@@ -21,17 +21,20 @@ type ExploreStack = {
     copies: number
     saves_this_week: number
     owner: string
+    username: string
     owner_color: string
     official: boolean
     published_at: string | null
 }
 type Topic = { name: string, stacks: number }
+export type Creator = { username: string, name: string, color: string, official: boolean, stacks: number, saves: number }
 type Sort = 'trending' | 'newest' | 'saved'
 type LoaderData = {
     status: 'ok' | 'busy' | 'error'
     stacks: ExploreStack[]
     hasMore: boolean
     topics: Topic[]
+    creators: Creator[]
     q: string
     topic: string
     sort: Sort
@@ -70,7 +73,7 @@ export async function loader({ request }: Route.LoaderArgs): Promise<LoaderData>
         throw redirect(`/main/explore${url.search}`)
     }
     const query = readQuery(url)
-    const empty = { stacks: [], hasMore: false, topics: [], ...query, loggedIn: Boolean(session) }
+    const empty = { stacks: [], hasMore: false, topics: [], creators: [], ...query, loggedIn: Boolean(session) }
     let response: Response
     try {
         response = await fetch(`${BACKEND_URL}/explore`, {
@@ -84,7 +87,7 @@ export async function loader({ request }: Route.LoaderArgs): Promise<LoaderData>
     if (response.status === 429) return { status: 'busy', ...empty }
     if (!response.ok) return { status: 'error', ...empty }
     const body = await response.json()
-    return { status: 'ok', ...empty, stacks: body.stacks, hasMore: body.has_more, topics: body.topics }
+    return { status: 'ok', ...empty, stacks: body.stacks, hasMore: body.has_more, topics: body.topics, creators: body.creators ?? [] }
 }
 
 export default function Explore() {
@@ -140,19 +143,7 @@ export default function Explore() {
 
     return (
         <div className={`ex${inApp ? ' ex-in-app' : ''}`}>
-            {!inApp &&
-            <nav className="ex-nav">
-                <Link to="/" className="ex-brand"><img src={notable_logo} alt="Notable" /></Link>
-                <div className="ex-nav-links">
-                    <Link to="/explore" className="ex-nav-link is-here" aria-current="page">Explore</Link>
-                    {data.loggedIn
-                        ? <Link to="/main/mystack" className="ex-nav-pill">My stacks <i className="bi bi-arrow-right" aria-hidden="true"></i></Link>
-                        : <>
-                            <Link to="/loginregister?type=login" className="ex-nav-link">Log in</Link>
-                            <Link to="/loginregister?type=signup" className="ex-nav-pill">Get started <i className="bi bi-arrow-right" aria-hidden="true"></i></Link>
-                          </>}
-                </div>
-            </nav>}
+            {!inApp && <PublicNav loggedIn={data.loggedIn} here="explore" />}
 
             <header className="ex-hero">
                 <div className="ex-hero-floaters" aria-hidden="true">
@@ -171,7 +162,7 @@ export default function Explore() {
                         <i className="bi bi-search" aria-hidden="true"></i>
                         <label className="sr-only" htmlFor="explore-q">Search stacks</label>
                         <input id="explore-q" type="search" name="q" defaultValue={data.q} key={data.q}
-                               placeholder="Search a topic, like photosynthesis" maxLength={80} />
+                               placeholder="Search a topic or @creator" maxLength={80} />
                         {data.topic && <input type="hidden" name="topic" value={data.topic} />}
                         {data.sort !== 'trending' && <input type="hidden" name="sort" value={data.sort} />}
                         <button type="submit">Search</button>
@@ -189,6 +180,24 @@ export default function Explore() {
                                 {topic.name}
                             </Link>)}
                     </nav>}
+
+                {data.creators.length > 0 &&
+                    <section className="ex-creators" aria-label="Creators">
+                        <h2 className="ex-creators-title">Creators</h2>
+                        <ul>
+                            {data.creators.map(creator =>
+                                <li key={creator.username}>
+                                    <Link to={`${inApp ? '/main' : ''}/u/${encodeURIComponent(creator.username)}`} className="ex-creator">
+                                        <CreatorAvatar name={creator.name} color={creator.color} official={creator.official} size="lg" />
+                                        <span className="ex-creator-text">
+                                            <strong>{creator.official ? 'Notable team' : `@${creator.username}`}
+                                                {creator.official && <i className="bi bi-patch-check-fill ex-badge" aria-label="Official"></i>}</strong>
+                                            <small>{plural(creator.stacks, 'stack')} · saved {plural(creator.saves, 'time')}</small>
+                                        </span>
+                                    </Link>
+                                </li>)}
+                        </ul>
+                    </section>}
 
                 <div className="ex-bar">
                     <h2 className="ex-bar-title">
@@ -249,11 +258,45 @@ export default function Explore() {
     )
 }
 
-function StackTile({ stack, index, hot, inApp }: { stack: ExploreStack, index: number, hot: boolean, inApp: boolean }) {
-    const initial = stack.official ? 'N' : stack.owner.charAt(0).toUpperCase()
+export function plural(count: number, word: string) {
+    return `${count} ${word}${count === 1 ? '' : 's'}`
+}
+
+/** The top bar for logged-out visitors on Explore and profiles. */
+export function PublicNav({ loggedIn, here }: { loggedIn: boolean, here?: 'explore' }) {
+    return (
+        <nav className="ex-nav">
+            <Link to="/" className="ex-brand"><img src={notable_logo} alt="Notable" /></Link>
+            <div className="ex-nav-links">
+                <Link to="/explore" className={`ex-nav-link${here === 'explore' ? ' is-here' : ''}`}
+                      aria-current={here === 'explore' ? 'page' : undefined}>Explore</Link>
+                {loggedIn
+                    ? <Link to="/main/mystack" className="ex-nav-pill">My stacks <i className="bi bi-arrow-right" aria-hidden="true"></i></Link>
+                    : <>
+                        <Link to="/loginregister?type=login" className="ex-nav-link">Log in</Link>
+                        <Link to="/loginregister?type=signup" className="ex-nav-pill">Get started <i className="bi bi-arrow-right" aria-hidden="true"></i></Link>
+                      </>}
+            </div>
+        </nav>
+    )
+}
+
+/** A creator's avatar: their colour and initial, or the Notable mark. */
+export function CreatorAvatar({ name, color, official, size }: { name: string, color: string, official: boolean, size?: 'lg' }) {
+    return (
+        <span className={`ex-avatar${official ? ' is-official' : ''}${size === 'lg' ? ' ex-avatar-lg' : ''}`}
+              style={!official && color ? { background: color } : undefined}
+              aria-hidden="true">{official ? 'N' : name.charAt(0).toUpperCase()}</span>
+    )
+}
+
+/** One public stack as a card. The whole card opens the stack; the creator's name opens their profile. */
+export function StackTile({ stack, index, hot, inApp }: { stack: ExploreStack, index: number, hot: boolean, inApp: boolean }) {
+    const prefix = inApp ? '/main' : ''
     return (
         <li className="ex-tile" style={{ ['--i' as string]: index, ['--deck' as string]: stack.bg_color, ['--deck-edge' as string]: stack.border_color }}>
-            <Link to={`${inApp ? '/main' : ''}/s/${stack.token}?from=explore`} className="ex-tile-link">
+            <div className="ex-tile-link">
+                <Link to={`${prefix}/s/${stack.token}?from=explore`} className="ex-tile-cover" aria-label={stack.title}></Link>
                 <div className="ex-tile-deck" aria-hidden="true">
                     <span className="ex-tile-back ex-tile-back-2"></span>
                     <span className="ex-tile-back ex-tile-back-1"></span>
@@ -273,20 +316,18 @@ function StackTile({ stack, index, hot, inApp }: { stack: ExploreStack, index: n
                         <p className="ex-tile-tags">{stack.tags.slice(0, 3).map(tag => <span key={tag}>{tag}</span>)}</p>}
                 </div>
                 <div className="ex-tile-foot">
-                    <span className="ex-tile-owner">
-                        <span className={`ex-avatar${stack.official ? ' is-official' : ''}`}
-                              style={!stack.official && stack.owner_color ? { background: stack.owner_color } : undefined}
-                              aria-hidden="true">{initial}</span>
+                    <Link to={`${prefix}/u/${encodeURIComponent(stack.username)}`} className="ex-tile-owner">
+                        <CreatorAvatar name={stack.owner} color={stack.owner_color} official={stack.official} />
                         <span className="ex-tile-owner-name">{stack.official ? 'Notable team' : `@${stack.owner}`}</span>
                         {stack.official && <i className="bi bi-patch-check-fill ex-badge" aria-label="Official"></i>}
-                    </span>
+                    </Link>
                     <span className="ex-tile-stats">
                         <span><i className="bi bi-card-text" aria-hidden="true"></i>{stack.cards}<span className="sr-only"> cards</span></span>
                         {stack.copies > 0 &&
                             <span><i className="bi bi-bookmark-fill" aria-hidden="true"></i>{stack.copies}<span className="sr-only"> saves</span></span>}
                     </span>
                 </div>
-            </Link>
+            </div>
         </li>
     )
 }

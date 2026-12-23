@@ -1,5 +1,5 @@
 import type { Route } from "./+types/shared";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Form, Link, redirect, useLoaderData, useLocation, useNavigation, useSearchParams } from "react-router";
 import notable_logo from '../images/notable_logo.png'
 import { Sparkle } from "../components/quizChrome";
@@ -16,6 +16,7 @@ type SharedStack = {
     cover_image: string
     tags: string[]
     owner: string
+    username: string
     owner_color: string
     official: boolean
     public: boolean
@@ -145,7 +146,14 @@ export default function Shared({ actionData }: Route.ComponentProps) {
     )
 }
 
+// The owner's name opens their profile, which exists only while the stack is public.
+function OwnerLink({ username, inApp, children }: { username: string, inApp: boolean, children: ReactNode }) {
+    if (!username) return <span className="sh-owner">{children}</span>
+    return <Link to={`${inApp ? '/main' : ''}/u/${encodeURIComponent(username)}`} className="sh-owner sh-owner-link">{children}</Link>
+}
+
 function SharedView({ stack, loggedIn, token, actionData }: { stack: SharedStack, loggedIn: boolean, token: string, actionData: ActionData }) {
+    const inApp = useLocation().pathname.startsWith('/main/')
     const navigation = useNavigation()
     const saving = navigation.state !== 'idle' && navigation.formMethod?.toLowerCase() === 'post' && navigation.formData?.get('intent') !== 'report'
     const count = stack.cards.length
@@ -164,10 +172,12 @@ function SharedView({ stack, loggedIn, token, actionData }: { stack: SharedStack
                     </div>
                     <div className="sh-hero-text">
                         <p className="sh-eyebrow">
-                            <span className={`sh-owner-avatar${stack.official ? ' is-official' : ''}`}
-                                  style={!stack.official && stack.owner_color ? { background: stack.owner_color } : undefined}
-                                  aria-hidden="true">{stack.official ? 'N' : stack.owner.charAt(0).toUpperCase()}</span>
-                            {stack.official ? <>By the Notable team <i className="bi bi-patch-check-fill" aria-label="Official"></i></> : <>Shared by @{stack.owner}</>}
+                            <OwnerLink username={stack.username} inApp={inApp}>
+                                <span className={`sh-owner-avatar${stack.official ? ' is-official' : ''}`}
+                                      style={!stack.official && stack.owner_color ? { background: stack.owner_color } : undefined}
+                                      aria-hidden="true">{stack.official ? 'N' : stack.owner.charAt(0).toUpperCase()}</span>
+                                {stack.official ? <>By the Notable team <i className="bi bi-patch-check-fill" aria-label="Official"></i></> : <>Shared by @{stack.owner}</>}
+                            </OwnerLink>
                             {stack.public && <span className="sh-public-tag"><i className="bi bi-globe2" aria-hidden="true"></i> On Explore</span>}
                         </p>
                         <h1>{stack.title}</h1>

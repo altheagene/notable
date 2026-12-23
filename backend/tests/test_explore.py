@@ -26,7 +26,7 @@ def titles(result):
 
 
 def test_explore_starts_with_the_notable_team_stacks(client):
-    result = explore(client)
+    result = explore(client, q='@notable')        # other tests may have published stacks too
     assert len(result['stacks']) >= 12
     assert all(stack['official'] and stack['owner'] == 'Notable team' for stack in result['stacks'])
     assert {'Biology', 'Science'} <= {topic['name'] for topic in result['topics']}

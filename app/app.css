@@ -8187,3 +8187,62 @@ html.is-navigating, html.is-navigating * { cursor: progress; }
 .ex.ex-in-app { min-height: 100%; }
 .sh.sh-in-app { min-height: 100%; }
 .sh-app-back { background: var(--sh-ink); padding: 1rem clamp(1rem, 4vw, 2.5rem) 0; }
+
+/* ===== Creators: tile links, the Creators row on Explore, profile pages ===== */
+/* The whole tile opens the stack (a cover link); the creator's name sits above it as its own link. */
+.ex-tile-link { position: relative; }
+.ex-tile-cover { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+.ex-tile-cover:focus-visible { outline: 3px solid #9c88d6; outline-offset: 3px; }
+.ex-tile-link:has(.ex-tile-cover:focus-visible) { transform: translateY(-4px) rotate(-0.6deg); box-shadow: 0 7px 0 var(--ex-ink); }
+.ex-tile-link:hover .ex-tile-back-2, .ex-tile-link:has(.ex-tile-cover:focus-visible) .ex-tile-back-2 { transform: translate(-10px, -4px) rotate(-6deg); }
+.ex-tile-owner { position: relative; z-index: 2; border-radius: 999px; padding: 0.1rem 0.5rem 0.1rem 0.1rem; margin-left: -0.1rem; transition: background 0.15s ease; }
+.ex-tile-owner:hover, .ex-tile-owner:focus-visible { background: #f1ecfb; }
+.ex-tile-owner:hover .ex-tile-owner-name { text-decoration: underline; text-underline-offset: 2px; }
+.ex-avatar-lg { width: 2.6rem; height: 2.6rem; font-size: 1.05rem; border: 2px solid var(--ex-ink); }
+
+.ex-creators { margin-bottom: 1.75rem; }
+.ex-creators-title { margin: 0 0 0.7rem; font-size: 1.05rem; font-weight: 800; }
+.ex-creators ul { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
+.ex-creator {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.6rem 1rem 0.6rem 0.6rem;
+  border: 2px solid var(--ex-ink);
+  border-radius: 999px;
+  background: #fff;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  animation: ex-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ex-creator:hover, .ex-creator:focus-visible { transform: translateY(-3px); box-shadow: 0 5px 0 var(--ex-ink); }
+.ex-creator-text { display: grid; line-height: 1.2; }
+.ex-creator-text strong { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.95rem; }
+.ex-creator-text small { color: var(--ex-muted); font-size: 0.8rem; font-weight: 600; }
+
+.cr-hero {
+  position: relative;
+  overflow: hidden;
+  padding: clamp(2rem, 5vw, 3.25rem) clamp(1rem, 4vw, 2.5rem) clamp(2rem, 4vw, 2.75rem);
+  background:
+    radial-gradient(circle at 15% 20%, rgba(255, 233, 168, 0.55), transparent 40%),
+    radial-gradient(circle at 85% 80%, rgba(200, 240, 228, 0.7), transparent 45%),
+    var(--ex-lilac);
+  border-bottom: 2px solid var(--ex-ink);
+}
+.cr-hero-inner { position: relative; display: grid; justify-items: center; gap: 0.6rem; max-width: 40rem; margin: 0 auto; text-align: center; }
+.cr-hero .ex-avatar-lg { width: 5rem; height: 5rem; font-size: 2rem; box-shadow: 0 5px 0 var(--ex-ink); animation: cr-pop 0.5s cubic-bezier(0.2, 0.8, 0.2, 1.4) both; }
+.cr-hero h1 { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0.4rem 0 0; font-size: clamp(1.8rem, 5vw, 2.6rem); font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.cr-note { margin: 0; color: var(--ex-muted); }
+.cr-stats { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem; margin: 0.3rem 0 0; }
+.cr-stats span { padding: 0.35rem 0.9rem; border: 2px solid var(--ex-ink); border-radius: 999px; background: #fff; font-size: 0.9rem; font-weight: 700; }
+.cr-back { justify-self: start; display: inline-flex; align-items: center; gap: 0.35rem; margin-bottom: 0.4rem; color: var(--ex-ink); font-weight: 700; font-size: 0.9rem; }
+.cr-back:hover { text-decoration: underline; text-underline-offset: 3px; }
+@keyframes cr-pop { from { transform: scale(0.6); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .cr-hero .ex-avatar-lg, .ex-creator { animation: none; }
+}
+
+.sh-owner { display: inline-flex; align-items: center; gap: 0.45rem; color: inherit; }
+.sh-owner-link { border-radius: 999px; padding: 0.1rem 0.55rem 0.1rem 0.1rem; margin-left: -0.1rem; transition: background 0.15s ease; }
+.sh-owner-link:hover, .sh-owner-link:focus-visible { background: rgba(217, 206, 240, 0.16); text-decoration: underline; text-underline-offset: 3px; }
+.cr-spark { top: 18%; right: 14%; width: 1.5rem; height: 1.5rem; }
