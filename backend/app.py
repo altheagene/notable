@@ -3189,6 +3189,13 @@ def _column(table, column):
     )
 
 
+def _index(table, name):
+    return fetch_one(
+        'SELECT 1 AS found FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = %s LIMIT 1',
+        (db.DATABASE, table, name)
+    )
+
+
 def _move_inline_images(table, key, column):
     """Convert stored data URLs into files. Returns how many rows still hold one
     (images that could not be read are left in place and logged)."""
@@ -3331,20 +3338,26 @@ def run_schema_updates():
 
     if not _column('users', 'demo_expires_at'):
         # Set only on guest accounts from "Try the demo": when they are deleted.
-        execute('ALTER TABLE users ADD COLUMN demo_expires_at DATETIME NULL, ADD KEY users_demo_expires (demo_expires_at)')
+        execute('ALTER TABLE users ADD COLUMN demo_expires_at DATETIME NULL')
+    if not _index('users', 'users_demo_expires'):
+        execute('ALTER TABLE users ADD KEY users_demo_expires (demo_expires_at)')
 
     if not _column('card_stack', 'tags'):
         execute('ALTER TABLE card_stack ADD COLUMN tags VARCHAR(400) NULL')
 
     if not _column('card_stack', 'share_token'):
         # Set while "Share with a link" is on; the link is /s/<token>.
-        execute('ALTER TABLE card_stack ADD COLUMN share_token CHAR(22) NULL, '
-                'ADD COLUMN share_copies INT NOT NULL DEFAULT 0, ADD UNIQUE KEY card_stack_share_token (share_token)')
+        execute('ALTER TABLE card_stack ADD COLUMN share_token CHAR(22) NULL, ADD COLUMN share_copies INT NOT NULL DEFAULT 0')
+    if not _index('card_stack', 'card_stack_share_token'):
+        execute('ALTER TABLE card_stack ADD UNIQUE KEY card_stack_share_token (share_token)')
 
+    # TiDB (the free cloud database) can't add a column and an index on it in one
+    # ALTER TABLE, so columns and their indexes are added in separate steps.
     if not _column('card_stack', 'published_at'):
         # When a stack first went on Explore.
-        execute('ALTER TABLE card_stack ADD COLUMN published_at DATETIME NULL, '
-                'ADD KEY card_stack_visibility (visibility, published_at)')
+        execute('ALTER TABLE card_stack ADD COLUMN published_at DATETIME NULL')
+    if not _index('card_stack', 'card_stack_visibility'):
+        execute('ALTER TABLE card_stack ADD KEY card_stack_visibility (visibility, published_at)')
 
     if not _column('users', 'is_official'):
         # The "Notable team" account that publishes Explore's starter stacks.
