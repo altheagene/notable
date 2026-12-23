@@ -12,10 +12,13 @@ import secrets
 import smtplib
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.mime.text import MIMEText
+from email.utils import parseaddr
 
 import redis
 from dotenv import load_dotenv
@@ -55,10 +58,25 @@ APP_URL = (os.getenv('APP_URL') or os.getenv('RENDER_EXTERNAL_URL') or 'http://l
 # Check new passwords against known breaches (Have I Been Pwned, k-anonymity: only
 # the first 5 characters of the password's SHA-1 hash leave this server).
 PWNED_CHECK = os.getenv('PWNED_CHECK', '1') != '0'
-# 'simulate' (default) keeps every email in an in-memory inbox the app can show,
-# instead of sending it. 'smtp' sends real mail through SMTP_EMAIL / SMTP_PASSWORD.
+# How emails go out:
+#   'simulate' (default): kept in an in-memory inbox the app shows on screen. No real mail.
+#   'brevo': Brevo's HTTPS email API (BREVO_API_KEY, from EMAIL_FROM, which must be a
+#            verified sender in Brevo). Works on hosts that block SMTP, like Render's free plan.
+#   'smtp':  Gmail SMTP with SMTP_EMAIL / SMTP_PASSWORD (an app password).
 EMAIL_MODE = os.getenv('EMAIL_MODE', 'simulate').strip().lower()
-SIMULATE_EMAIL = EMAIL_MODE != 'smtp'
+BREVO_API_KEY = os.getenv('BREVO_API_KEY', '').strip()
+EMAIL_FROM_NAME, EMAIL_FROM_ADDRESS = parseaddr(os.getenv('EMAIL_FROM', '').strip())
+if EMAIL_MODE == 'brevo' and not (BREVO_API_KEY and EMAIL_FROM_ADDRESS):
+    logging.getLogger('notable').error('EMAIL_MODE=brevo needs BREVO_API_KEY and EMAIL_FROM; simulating emails instead.')
+    EMAIL_MODE = 'simulate'
+if EMAIL_MODE not in ('brevo', 'smtp'):
+    EMAIL_MODE = 'simulate'
+SIMULATE_EMAIL = EMAIL_MODE == 'simulate'
+# Simulated email on a public site is a demo convenience, not proof that anyone owns an
+# address: anyone could read another person's messages. So there, password reset is off
+# and the on-screen inbox only shows sign-up codes. On localhost everything works.
+PUBLIC_SITE = urllib.parse.urlsplit(APP_URL).hostname not in ('localhost', '127.0.0.1', '::1')
+LOCKED_SIMULATION = SIMULATE_EMAIL and PUBLIC_SITE
 
 r = redis.Redis(
     host=os.getenv('REDIS_HOST', 'localhost'),
@@ -564,6 +582,10 @@ def send_email(to_email, subject, body, extra=None):
         log.info('Simulated email to %s: %s', to_email, subject)
         return
 
+    if EMAIL_MODE == 'brevo':
+        send_with_brevo(to_email, subject, body)
+        return
+
     my_email = require_env('SMTP_EMAIL')
     my_password = require_env('SMTP_PASSWORD')
 
@@ -577,13 +599,37 @@ def send_email(to_email, subject, body, extra=None):
         server.send_message(message)
 
 
+BREVO_URL = 'https://api.brevo.com/v3/smtp/email'
+
+
+def send_with_brevo(to_email, subject, body):
+    """One plain-text email through Brevo's API. Raises if Brevo refuses it."""
+    payload = json.dumps({
+        'sender': {'name': EMAIL_FROM_NAME or 'Notable', 'email': EMAIL_FROM_ADDRESS},
+        'to': [{'email': to_email}],
+        'subject': subject,
+        'textContent': body,
+    }).encode()
+    request = urllib.request.Request(BREVO_URL, data=payload, method='POST', headers={
+        'api-key': BREVO_API_KEY, 'Content-Type': 'application/json', 'Accept': 'application/json',
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as reply:
+            reply.read()
+    except urllib.error.HTTPError as error:
+        detail = error.read()[:300].decode(errors='replace')
+        log.error('Brevo refused an email (%s): %s', error.code, detail)
+        raise RuntimeError(f'Brevo refused the email ({error.code})') from None
+    log.info('Sent email via Brevo: %s', subject)
+
+
 def send_otp_email(to_email, otp):
     send_email(
         to_email,
         'Your Notable verification code',
         f'Your Notable verification code is {otp}. It expires in {OTP_TTL_SECONDS // 60} minutes.\n\n'
         "If you didn't try to sign up for Notable, you can ignore this email.",
-        {'kind': 'code', 'code': otp},
+        {'kind': 'code', 'code': otp, 'purpose': 'signup'},
     )
 
 
@@ -621,13 +667,17 @@ def register(data: dict = Body(...), ip=Depends(client_ip)):
     if not kv_set(f'otp_cooldown:{email}', 1, 60, only_if_new=True):
         return {'success': False, 'error': 'Please wait a minute before requesting another code.'}
 
-    if fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)):
-        send_account_exists_email(email)
-        return REGISTER_REPLY
-
-    otp = generate_otp()
-    store_otp(email, otp)
-    send_otp_email(email, otp)
+    try:
+        if fetch_one('SELECT user_id FROM users WHERE email = %s', (email,)):
+            send_account_exists_email(email)
+            return REGISTER_REPLY
+        otp = generate_otp()
+        store_otp(email, otp)
+        send_otp_email(email, otp)
+    except Exception:
+        log.exception('Sign-up email could not be sent')
+        kv_delete(f'otp_cooldown:{email}')
+        return {'success': False, 'error': "We couldn't send the email just now. Try again in a minute."}
 
     return REGISTER_REPLY
 
@@ -852,6 +902,8 @@ def forgot_password(background: BackgroundTasks, data: dict = Body(...), ip=Depe
     identifier = str(data.get('identifier') or '').strip().lower()[:100]
     if not identifier:
         bad_request('Enter your username or email.')
+    if LOCKED_SIMULATION:
+        raise HTTPException(status_code=503, detail="Password reset needs real email, which this site hasn't turned on yet.")
 
     # Limits are applied silently: the reply never changes, so it reveals nothing.
     if (ip and rate_limited(f'forgot_ip:{ip}', 10, 3600)) or rate_limited(f'forgot_id:{identifier}', 3, 3600):
@@ -926,6 +978,11 @@ def dev_outbox(data: dict = Body(...)):
         address = normalize_email(user['email']) if user and user['email'] else ''
     with _memory_lock:
         messages = list(reversed(_outbox.get(address, []))) if address else []
+    if LOCKED_SIMULATION:
+        # Only codes for addresses that don't have an account yet: never anything
+        # that would show who has an account or let someone into one.
+        taken = address and fetch_one('SELECT 1 AS taken FROM users WHERE email = %s', (address,))
+        messages = [] if taken else [m for m in messages if m.get('kind') == 'code' and m.get('purpose') == 'signup']
     return {'messages': messages}
 
 

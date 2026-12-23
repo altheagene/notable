@@ -111,7 +111,8 @@ cp backend/.env.example backend/.env  # API
 | `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | Database connection (database defaults to `notable_db`). |
 | `REDIS_HOST`, `REDIS_PORT` | Redis connection (defaults to `localhost:6379`). |
 | `SECRET_KEY` | Signs login tokens. Changing it logs everyone out. |
-| `EMAIL_MODE` | `simulate` (default) keeps emails in an in-app inbox for local testing. `smtp` sends real mail. |
+| `EMAIL_MODE` | `simulate` (default) keeps emails in an in-app inbox for local testing. `brevo` sends real mail through Brevo's API; `smtp` through Gmail. |
+| `BREVO_API_KEY`, `EMAIL_FROM` | Brevo API key and a sender verified in Brevo, like `Notable <you@gmail.com>`, when `EMAIL_MODE=brevo`. |
 | `SMTP_EMAIL`, `SMTP_PASSWORD` | Sender account when `EMAIL_MODE=smtp` (for Gmail, use an app password). |
 | `APP_URL` | Public address of the app, used in email links (defaults to `http://localhost:5173`). |
 
@@ -188,6 +189,7 @@ Notable runs on free plans from two services, with no credit card needed when th
    | --- | --- |
    | `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` | from TiDB's Connect dialog (the user looks like `xxxx.root`) |
    | `OPENROUTER_API_KEY` | your key from [openrouter.ai](https://openrouter.ai/keys), or leave it empty to run without AI |
+   | `BREVO_API_KEY`, `EMAIL_FROM` | from [Brevo](https://www.brevo.com) (free, 300 emails a day): an API key, and a sender you've verified there, like `Notable <you@gmail.com>`. Leave them empty and emails are simulated, with password reset off. |
 
    Everything else is preset, including a generated `SESSION_SECRET`. The first build takes a few minutes.
 3. Open the `onrender.com` address Render gives you and click **Try the demo**.
@@ -210,14 +212,14 @@ Notable runs as four pieces: the **web** server (`Dockerfile` in the project roo
    | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | from the Redis service |
    | `OPENROUTER_API_KEY` | your key |
    | `APP_URL` | the web service's public address |
-   | `EMAIL_MODE` | `simulate`, or `smtp` with `SMTP_EMAIL` and `SMTP_PASSWORD` |
+   | `EMAIL_MODE` | `brevo` with `BREVO_API_KEY` and `EMAIL_FROM`, `smtp` with `SMTP_EMAIL` and `SMTP_PASSWORD`, or `simulate` |
 
    Use `/health` as the health check path. Give the API a volume at `/data/media` so uploaded images survive redeploys.
 3. **Load the schema** once into the MySQL database: `mysql -h <host> -P <port> -u <user> -p <database> < backend/schema.sql`. The API adds newer columns itself when it starts.
 4. **Add the web app:** a second service from the same repo, root directory `/`. Set `SESSION_SECRET` (a long random string), `BACKEND_URL` (the API's private address, such as `http://<api-service>.railway.internal:8000`) and `TRUST_PROXY_HOPS=1`. Give only this service a public domain: the API stays private.
 5. Open the web address and click **Try the demo**.
 
-**Before sharing the link:** in `simulate` email mode, sign-up codes are shown on screen, so anyone can sign up with any address. That's fine for a portfolio demo; switch to `smtp` for real users. The demo caps AI use (5 stacks per guest per hour, 200 per day across all guests) so a public link can't run up your OpenRouter bill. Change the limits in `backend/app.py` (`DEMO_AI_PER_USER`, `DEMO_AI_PER_DAY`).
+**Before sharing the link:** turn on real email. Render's free plan blocks SMTP, so use `brevo` there. Until it's on, emails are simulated: sign-up codes show on screen, and on a public site password reset is switched off and the on-screen inbox only shows codes for addresses without an account, so nobody can read someone else's mail. The demo caps AI use (5 stacks per guest per hour, 200 per day across all guests) so a public link can't run up your OpenRouter bill. Change the limits in `backend/app.py` (`DEMO_AI_PER_USER`, `DEMO_AI_PER_DAY`).
 
 ## Project structure
 

@@ -13,8 +13,15 @@ services:
         generateValue: true
       - key: TRUST_PROXY_HOPS
         value: "1"
+      # Real email through Brevo's API (Render's free plan blocks SMTP). Until BREVO_API_KEY
+      # and EMAIL_FROM are filled in, emails are simulated and password reset stays off.
       - key: EMAIL_MODE
-        value: simulate
+        value: brevo
+      - key: BREVO_API_KEY
+        sync: false
+      # A sender verified in Brevo, like: Notable <you@gmail.com>
+      - key: EMAIL_FROM
+        sync: false
       # From TiDB Cloud: your cluster → Connect. You'll be asked for these on the first deploy.
       - key: MYSQL_HOST
         sync: false

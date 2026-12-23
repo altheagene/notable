@@ -43,7 +43,8 @@ export async function action({request} : Route.ActionArgs): Promise<ActionResult
       body: JSON.stringify({identifier})
     })
     if (response?.ok) return {sent: true, identifier, since}
-    if (response?.status === 400) {
+    // 400: a problem with what was typed. 503: reset is off because this site doesn't send real email yet.
+    if (response?.status === 400 || response?.status === 503) {
       const result = await response.json().catch(() => ({}))
       if (typeof result.detail === 'string') return {error: result.detail}
     }
