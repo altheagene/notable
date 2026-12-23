@@ -109,6 +109,8 @@ cp backend/.env.example backend/.env  # API
 | Variable | What it's for |
 | --- | --- |
 | `OPENROUTER_API_KEY` | AI card generation. |
+| `AI_MODEL` | Optional. OpenRouter model ids for writing cards, tried in order (separate several with commas). Defaults to free models: Nemotron 3.5 Super, then Gemma 4. |
+| `AI_FREE_ONLY` | On by default: every AI request carries a $0 price cap, so it can never cost money. Set to `0` only to use a paid model on purpose. |
 | `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | Database connection (database defaults to `notable_db`). |
 | `REDIS_HOST`, `REDIS_PORT` | Redis connection (defaults to `localhost:6379`). |
 | `SECRET_KEY` | Signs login tokens. Changing it logs everyone out. |
