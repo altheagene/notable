@@ -1,11 +1,11 @@
 import type { Route } from "./+types/shared";
-import { useEffect, useRef, useState } from "react";
-import { Form, Link, redirect, useLoaderData, useNavigation, useSearchParams } from "react-router";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { Form, Link, redirect, useLoaderData, useLocation, useNavigation, useSearchParams } from "react-router";
 import notable_logo from '../images/notable_logo.png'
 import { Sparkle } from "../components/quizChrome";
 
 // A stack someone shared with a link: /s/<token>. Anyone can look; people with an
-// account can save their own copy.
+// account can save their own copy. Logged in, it opens inside the app at /main/s/<token>.
 
 type SharedCard = { question: string, answer: string, image: string | null, card_type?: string, wrong_answers?: string[] }
 type SharedStack = {
@@ -46,9 +46,13 @@ export function meta({ loaderData }: Route.MetaArgs) {
 }
 
 export async function loader({ request, params }: Route.LoaderArgs): Promise<LoaderData> {
-    const { BACKEND_URL, backendHeaders, getToken } = await import('../sessions.server')
+    const { BACKEND_URL, backendHeaders, getToken, getUserId } = await import('../sessions.server')
     const session = await getToken(request)
     const token = params.token ?? ''
+    const url = new URL(request.url)
+    if (url.pathname.startsWith('/s/') && await getUserId(request)) {
+        throw redirect(`/main${url.pathname}${url.search}`)
+    }
     let response: Response
     try {
         response = await fetch(`${BACKEND_URL}/shared/view`, {
@@ -110,22 +114,33 @@ export default function Shared({ actionData }: Route.ComponentProps) {
     const data = useLoaderData<typeof loader>()
     const [searchParams] = useSearchParams()
     const fromExplore = searchParams.get('from') === 'explore'
+    // Inside the app, its top bar replaces this page's own; only the way back stays.
+    const inApp = useLocation().pathname.startsWith('/main/')
+    const explore = inApp ? '/main/explore' : '/explore'
+    const back = (e: MouseEvent) => { if (window.history.length > 1) { e.preventDefault(); window.history.back() } }
     return (
-        <div className="sh">
-            <nav className="sh-nav">
+        <div className={`sh${inApp ? ' sh-in-app' : ''}`}>
+            {inApp
+                ? fromExplore &&
+                  <div className="sh-app-back">
+                      <Link to={explore} className="sh-nav-link" onClick={back}>
+                          <i className="bi bi-arrow-left" aria-hidden="true"></i> Back to Explore
+                      </Link>
+                  </div>
+                : <nav className="sh-nav">
                 <Link to="/" className="sh-brand"><img src={notable_logo} alt="Notable" /></Link>
                 <div className="sh-nav-links">
                     {fromExplore
-                        ? <Link to="/explore" className="sh-nav-link" onClick={(e) => { if (window.history.length > 1) { e.preventDefault(); window.history.back() } }}>
+                        ? <Link to="/explore" className="sh-nav-link" onClick={back}>
                             <i className="bi bi-arrow-left" aria-hidden="true"></i> Back to Explore
                           </Link>
                         : <Link to="/explore" className="sh-nav-link">Explore</Link>}
                     <Link to="/" className="sh-nav-link sh-nav-about">What's Notable?</Link>
                 </div>
-            </nav>
+            </nav>}
             {data.status === 'ok'
                 ? <SharedView stack={data.stack} loggedIn={data.loggedIn} token={data.token} actionData={actionData as ActionData} />
-                : <Unavailable reason={data.status} />}
+                : <Unavailable reason={data.status} explore={explore} />}
         </div>
     )
 }
@@ -282,7 +297,7 @@ function FlipCard({ card, number }: { card: SharedCard, number: number }) {
     )
 }
 
-function Unavailable({ reason }: { reason: 'gone' | 'busy' | 'error' }) {
+function Unavailable({ reason, explore }: { reason: 'gone' | 'busy' | 'error', explore: string }) {
     const copy = {
         gone: { title: "This link isn't shared anymore", body: "Whoever shared it may have turned sharing off or made a new link. Ask them for the new one." },
         busy: { title: "Slow down a little", body: "We've had a lot of requests from you. Try this link again in a few minutes." },
@@ -293,7 +308,7 @@ function Unavailable({ reason }: { reason: 'gone' | 'busy' | 'error' }) {
             <Sparkle className="sh-spark sh-spark-a" />
             <h1>{copy.title}</h1>
             <p>{copy.body}</p>
-            <Link to="/explore" className="sh-save">
+            <Link to={explore} className="sh-save">
                 Explore stacks
                 <span className="sh-save-chip" aria-hidden="true"><i className="bi bi-arrow-right"></i></span>
             </Link>

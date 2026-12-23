@@ -1,6 +1,6 @@
 import type { Route } from "./+types/explore";
 import { useEffect, useState } from "react";
-import { Form, Link, useLoaderData, useNavigation, useSearchParams } from "react-router";
+import { Form, Link, redirect, useLoaderData, useLocation, useNavigation, useSearchParams } from "react-router";
 import notable_logo from '../images/notable_logo.png'
 import { API_URL } from "../config";
 import { Sparkle } from "../components/quizChrome";
@@ -62,9 +62,14 @@ function readQuery(url: URL) {
 }
 
 export async function loader({ request }: Route.LoaderArgs): Promise<LoaderData> {
-    const { BACKEND_URL, backendHeaders, getToken } = await import('../sessions.server')
+    const { BACKEND_URL, backendHeaders, getToken, getUserId } = await import('../sessions.server')
     const session = await getToken(request)
-    const query = readQuery(new URL(request.url))
+    const url = new URL(request.url)
+    // Logged in, Explore opens inside the app (its top bar, menu and avatar).
+    if (url.pathname === '/explore' && await getUserId(request)) {
+        throw redirect(`/main/explore${url.search}`)
+    }
+    const query = readQuery(url)
     const empty = { stacks: [], hasMore: false, topics: [], ...query, loggedIn: Boolean(session) }
     let response: Response
     try {
@@ -86,7 +91,10 @@ export default function Explore() {
     const data = useLoaderData<typeof loader>()
     const navigation = useNavigation()
     const [searchParams] = useSearchParams()
-    const loading = navigation.state === 'loading' && navigation.location?.pathname === '/explore'
+    // The same page serves /explore (public) and /main/explore (inside the app).
+    const base = useLocation().pathname.startsWith('/main/') ? '/main/explore' : '/explore'
+    const inApp = base !== '/explore'
+    const loading = navigation.state === 'loading' && navigation.location?.pathname === base
     // Pages loaded with "Show more" add to the first page; a new search starts over.
     const [more, setMore] = useState<ExploreStack[]>([])
     const [hasMore, setHasMore] = useState(data.hasMore)
@@ -125,13 +133,14 @@ export default function Explore() {
             else next.delete(name)
         }
         const text = next.toString()
-        return text ? `/explore?${text}` : '/explore'
+        return text ? `${base}?${text}` : base
     }
 
     const filtered = Boolean(data.q || data.topic)
 
     return (
-        <div className="ex">
+        <div className={`ex${inApp ? ' ex-in-app' : ''}`}>
+            {!inApp &&
             <nav className="ex-nav">
                 <Link to="/" className="ex-brand"><img src={notable_logo} alt="Notable" /></Link>
                 <div className="ex-nav-links">
@@ -143,7 +152,7 @@ export default function Explore() {
                             <Link to="/loginregister?type=signup" className="ex-nav-pill">Get started <i className="bi bi-arrow-right" aria-hidden="true"></i></Link>
                           </>}
                 </div>
-            </nav>
+            </nav>}
 
             <header className="ex-hero">
                 <div className="ex-hero-floaters" aria-hidden="true">
@@ -158,7 +167,7 @@ export default function Explore() {
                     <p className="ex-eyebrow">Explore</p>
                     <h1>Find a stack, <span className="ex-h1-chip">start studying</span></h1>
                     <p className="ex-lede">Flashcards made by the Notable community. Save any stack to your library and make it yours.</p>
-                    <Form method="get" action="/explore" className="ex-search" role="search">
+                    <Form method="get" action={base} className="ex-search" role="search">
                         <i className="bi bi-search" aria-hidden="true"></i>
                         <label className="sr-only" htmlFor="explore-q">Search stacks</label>
                         <input id="explore-q" type="search" name="q" defaultValue={data.q} key={data.q}
@@ -213,7 +222,7 @@ export default function Explore() {
                       </div>
                     : <ol className="ex-grid" key={key}>
                         {stacks.map((stack, index) =>
-                            <StackTile key={stack.token} stack={stack} index={index % 24}
+                            <StackTile key={stack.token} stack={stack} index={index % 24} inApp={inApp}
                                        hot={data.sort === 'trending' && index < 3 && stack.saves_this_week > 0} />)}
                       </ol>}
 
@@ -240,11 +249,11 @@ export default function Explore() {
     )
 }
 
-function StackTile({ stack, index, hot }: { stack: ExploreStack, index: number, hot: boolean }) {
+function StackTile({ stack, index, hot, inApp }: { stack: ExploreStack, index: number, hot: boolean, inApp: boolean }) {
     const initial = stack.official ? 'N' : stack.owner.charAt(0).toUpperCase()
     return (
         <li className="ex-tile" style={{ ['--i' as string]: index, ['--deck' as string]: stack.bg_color, ['--deck-edge' as string]: stack.border_color }}>
-            <Link to={`/s/${stack.token}?from=explore`} className="ex-tile-link">
+            <Link to={`${inApp ? '/main' : ''}/s/${stack.token}?from=explore`} className="ex-tile-link">
                 <div className="ex-tile-deck" aria-hidden="true">
                     <span className="ex-tile-back ex-tile-back-2"></span>
                     <span className="ex-tile-back ex-tile-back-1"></span>

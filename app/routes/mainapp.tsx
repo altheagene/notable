@@ -1,7 +1,7 @@
 import type { Route } from "./+types/mainapp";
 import notable_logo from '../images/notable_logo.png'
-import { Form, Link, NavLink, Outlet, redirect, useLoaderData, useLocation, useNavigate, useSubmit } from "react-router";
-import { useEffect, useRef, useState } from "react";
+import { Form, Link, NavLink, Outlet, redirect, useLoaderData, useLocation, useNavigate, useNavigationType, useSubmit } from "react-router";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {API_URL} from '../config'
 import { ConfirmDialog, Toast } from '../components/feedback'
 
@@ -18,6 +18,10 @@ export async function loader({request} : Route.LoaderArgs){
     const {getUserId} = await import('../sessions.server')
     const userId = await getUserId(request)
     if(!userId){
+        // Explore is public: logged out, it lives at /explore instead.
+        const url = new URL(request.url)
+        if (url.pathname.startsWith('/main/explore')) return redirect(`/explore${url.search}`)
+        if (url.pathname.startsWith('/main/s/')) return redirect(`${url.pathname.slice('/main'.length)}${url.search}`)
         return redirect('/')
     }
 
@@ -71,10 +75,14 @@ export default function MainApp(){
     const [confirmLogout, setConfirmLogout] = useState(false)
     const submit = useSubmit()
     const navigate = useNavigate()
-    const pathname = useLocation().pathname
+    const location = useLocation()
+    const pathname = location.pathname
+    const outletRef = useOutletScroll(location.key, pathname, useNavigationType())
     // Quizzes and their results are a focused screen with their own way out,
     // so the app nav steps aside.
     const focused = pathname.startsWith('/main/quiz')
+    // Explore has its own big search, so the library search steps aside there.
+    const onExplore = pathname.startsWith('/main/explore')
 
     // "New stack" works from any page: make a blank stack and open the editor.
     async function createStack() {
@@ -123,7 +131,7 @@ export default function MainApp(){
                     <NavLink to="mystack" end onClick={() => setShowNav(false)}>My stacks</NavLink>
                     <button type="button" onClick={createStack} disabled={creating}>New stack</button>
                     <NavLink to="stats" onClick={() => setShowNav(false)}>Stats</NavLink>
-                    <Link to="/explore" onClick={() => setShowNav(false)}>Explore</Link>
+                    <NavLink to="explore" onClick={() => setShowNav(false)}>Explore</NavLink>
                     <NavLink to="profile" onClick={() => setShowNav(false)}>Profile &amp; settings</NavLink>
                     <button type="button" className="library-drawer-logout"
                             onClick={() => { setShowNav(false); setConfirmLogout(true) }}>
@@ -147,7 +155,7 @@ export default function MainApp(){
                         <img src={notable_logo} alt="Notable" />
                     </Link>
                 </div>
-                <label className="library-search">
+                <label className={`library-search${onExplore ? ' library-search-hidden' : ''}`} aria-hidden={onExplore || undefined}>
                     <i className="bi bi-search" aria-hidden="true"></i>
                     <span className="sr-only">Search stacks</span>
                     <input
@@ -160,7 +168,7 @@ export default function MainApp(){
                 <div className="library-nav-links">
                     <NavLink to="mystack" end className={navClass}>My stacks</NavLink>
                     <NavLink to="stats" className={navClass}>Stats</NavLink>
-                    <Link to="/explore" className="library-nav-link">Explore</Link>
+                    <NavLink to="explore" className={navClass}>Explore</NavLink>
                     <button type="button" className="library-nav-link library-nav-new" onClick={createStack} disabled={creating}>
                         <i className="bi bi-plus-lg" aria-hidden="true"></i>
                         New stack
@@ -169,7 +177,7 @@ export default function MainApp(){
                 </div>
             </nav>}
             {me?.demo_expires_at && !focused && <DemoBanner expires={me.demo_expires_at} />}
-            <div className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
+            <div ref={outletRef} className={`library-outlet${focused ? ' library-outlet-full' : ''}`}>
                 <Outlet context={{searchQuery}} />
             </div>
             <ConfirmDialog
@@ -196,6 +204,34 @@ export default function MainApp(){
         </div>
     )
 }
+// The pages scroll inside .library-outlet, not the window, so the browser's own scroll
+// handling doesn't apply: a new page starts at the top, and Back returns to where you were.
+// (Changing only the search part, like an Explore topic, keeps the position.)
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+function useOutletScroll(key: string, pathname: string, navigationType: string) {
+    const ref = useRef<HTMLDivElement>(null)
+    const saved = useRef(new Map<string, number>())
+    const last = useRef({key, pathname})
+    // Remember the position as you scroll (by the time the page changes, it's too late).
+    useEffect(() => {
+        const element = ref.current
+        if (!element) return
+        const remember = () => saved.current.set(last.current.key, element.scrollTop)
+        element.addEventListener('scroll', remember, {passive: true})
+        return () => element.removeEventListener('scroll', remember)
+    }, [])
+    useIsoLayoutEffect(() => {
+        const element = ref.current
+        const previous = last.current
+        if (!element || previous.key === key) return
+        if (navigationType === 'POP' && saved.current.has(key)) element.scrollTop = saved.current.get(key) ?? 0
+        else if (previous.pathname !== pathname) element.scrollTop = 0
+        last.current = {key, pathname}
+    }, [key, pathname, navigationType])
+    return ref
+}
+
 export function Avatar({me, size = 'sm'}: {me: Me | null, size?: 'sm' | 'lg' | 'xl'}) {
     return (
         <span

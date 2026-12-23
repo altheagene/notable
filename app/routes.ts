@@ -15,6 +15,9 @@ export default [
         route('quiz/:stackid', 'routes/quiz.tsx'),
         route('quiz/results', 'routes/results.tsx'),
         route('stats', 'routes/stats.tsx'),
+        // Explore again, inside the app's layout, for people who are logged in.
+        route('explore', 'routes/explore.tsx', {id: 'app-explore'}),
+        route('s/:token', 'routes/shared.tsx', {id: 'app-shared'}),
         route('profile', 'routes/profile.tsx')
     ]),
 ] satisfies RouteConfig;

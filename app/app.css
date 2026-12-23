@@ -8180,3 +8180,10 @@ html.is-navigating, html.is-navigating * { cursor: progress; }
   .nav-progress-loading .nav-progress-bar { animation: none; transform: scaleX(0.6); }
   .nav-note, .nav-note-cards span { animation: none; }
 }
+
+/* Explore inside the app (logged in): the app's top bar replaces Explore's own,
+   and the library search keeps its space but steps aside (Explore has its own). */
+.library-search-hidden { visibility: hidden; }
+.ex.ex-in-app { min-height: 100%; }
+.sh.sh-in-app { min-height: 100%; }
+.sh-app-back { background: var(--sh-ink); padding: 1rem clamp(1rem, 4vw, 2.5rem) 0; }
