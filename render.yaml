@@ -5,6 +5,9 @@ services:
     name: notable
     runtime: docker
     plan: free
+    # Same region as the TiDB cluster (Singapore), so each database trip is ~2 ms, not ~170 ms.
+    # Render can't move an existing service: a region change means creating a new one.
+    region: singapore
     dockerfilePath: ./deploy/render.Dockerfile
     dockerContext: .
     healthCheckPath: /
